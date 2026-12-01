@@ -5,6 +5,14 @@ release dates.
 
 ## Unreleased
 
+## ASX Satellite face 0.8.12 — 2026-12-01
+
+### Added
+
+- **Define / Search on page context menu** when text is selected.
+  Define uses dictionaryapi.dev (5s) with `webster` offline fallback;
+  Search opens a new tab with the Settings search-engine template.
+
 ## ASX Satellite face 0.8.11 — 2026-12-01
 
 ### Fixed

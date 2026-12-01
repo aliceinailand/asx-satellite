@@ -29,6 +29,7 @@ pub mod asx_domain_info;
 pub mod asx_links;
 pub mod asx_privacy_net;
 pub mod asx_session_stats;
+pub mod asx_selection_menu;
 pub mod asx_tts;
 pub mod asx_summarize;
 pub mod asx_speculative;
@@ -269,6 +270,7 @@ fn wire_page_context_menu(shell: &Shell, page: &WebKitPage) {
             return false;
         };
         ensure_download_tab_and_save_as(&s, menu, hit);
+        asx_selection_menu::append_context_items(&s, menu, hit);
         ensure_page_context_items(&s, menu);
         false
     });
