@@ -1,25 +1,21 @@
 //! Selection **Search** → new tab on Settings default engine **and** a structured
-//! hit pack → FactSheet + Deep Thought + Reason.
+//! hit pack shown in **Construct** (side panel).
 //!
 //! Primary UX: open a SERP tab with the selected text via `search_template`.
 //! Then pull organic results (DuckDuckGo HTML provider — no API key) into a typed
-//! [`SearchPack`], show a side panel, and feed:
-//! - Deep Thought Brief (hits as evidence)
-//! - Reason (JSON context → Speculation FactSheet with SourceRefs)
+//! [`SearchPack`] and open Construct with the hit list (Copy / Download / Open SERP).
 
 use crate::actions::{Command, register_command};
 use crate::addons;
-use crate::features::asx_deep_thought::{self, ResearchInput};
-use crate::features::asx_reason;
+use crate::features::asx_construct;
+use crate::features::asx_deep_thought::ResearchInput;
 use crate::features::asx_safety;
-use crate::features::asx_text_panel;
 use crate::shell::Shell;
 use asx_fact::{Confidence, FactSheet, FactSheetBuilder};
 use copper_core::address;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_HITS: usize = 10;
@@ -137,7 +133,7 @@ impl SearchPack {
             out.push('\n');
         }
         out.push_str("---\n\n");
-        out.push_str("_Confidence: speculation — verify sources before relying on snippets._\n");
+        out.push_str("_Construct artifact — verify sources before relying on snippets._\n");
         out
     }
 }
@@ -388,21 +384,6 @@ pub fn register(shell: &Shell) {
     register_command(
         shell,
         Command::new(
-            "search-pack-reason",
-            "Search Pack → Reason",
-            "dialog-question-symbolic",
-            |s| {
-                let Some(pack) = latest() else {
-                    s.toast("No search pack yet — select text → Search");
-                    return;
-                };
-                asx_reason::open_with_search_pack(s, &pack.query, &pack.reason_context_json());
-            },
-        ),
-    );
-    register_command(
-        shell,
-        Command::new(
             "search-pack-open-engine",
             "Search Pack → Open in Engine",
             "web-browser-symbolic",
@@ -466,37 +447,22 @@ pub fn run_query(shell: &Shell, query: &str) {
 
 fn show_pack_panel(shell: &Shell, pack: &SearchPack) {
     let body = pack.panel_body();
-    let subtitle = format!(
-        "{} hits · {} · Speculation FactSheet ready",
+    let subtitle = format!("{} hits · {}", pack.hits.len(), pack.engine_name);
+    let status = format!(
+        "{} hits · provider {} · read-only in Construct",
         pack.hits.len(),
         pack.provider
     );
-    let pack_dt = pack.clone();
-    let pack_reason = pack.clone();
-    let pack_open = pack.clone();
-    // Primary foot action: Deep Thought (structured model). Reason via palette /
-    // second toast path — text panel supports one action button; use Deep Thought
-    // as primary and also stash for Reason open.
-    asx_text_panel::show_with(
+    let template = shell.settings().search_template();
+    let serp_url = address::url_for_template(&template, &pack.query).map(|u| u.to_string());
+    asx_construct::show_artifact(
         shell,
-        &format!("Search — {}", truncate(&pack.query, 48)),
+        &format!("Construct — Search “{}”", truncate(&pack.query, 40)),
         &subtitle,
         &body,
-        false,
-        true,
-        Some((
-            "Deep Thought",
-            Rc::new(move |s: &Shell| {
-                asx_deep_thought::compose_from_inputs(s, &pack_dt.query, &pack_dt.to_research_inputs());
-            }) as Rc<dyn Fn(&Shell)>,
-        )),
+        serp_url.as_deref(),
+        &status,
     );
-    // Prefill Reason so Ctrl+Alt+E / palette "Search Pack → Reason" is ready.
-    asx_reason::prepare_from_search_pack(
-        pack_reason.query.clone(),
-        pack_reason.reason_context_json(),
-    );
-    let _ = pack_open;
 }
 
 /// Open the Settings-engine SERP page for the latest pack query (browse, not pack).

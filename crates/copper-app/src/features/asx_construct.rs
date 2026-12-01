@@ -1,7 +1,6 @@
-//! Construct — minimal side panel (read-only sitemap / artifact viewer).
+//! Construct — side panel for read-only artifacts (sitemap, search packs, …).
 //!
-//! First scaffold: load a known sitemap URL as XML/HTML text. Full Construct
-//! schema / FactSheet canvas stays parked until a later greenlight.
+//! Full Construct schema / FactSheet canvas stays parked until a later greenlight.
 
 use crate::actions::{Command, Panel, register_action, register_command, register_panel};
 use crate::features::{asx_domain_info, asx_privacy_net, asx_session_stats, panels, ui};
@@ -35,6 +34,31 @@ struct Payload {
 
 thread_local! {
     static PAYLOAD: RefCell<Payload> = RefCell::new(Payload::default());
+}
+
+/// Show an arbitrary read-only artifact in Construct (search pack, notes, …).
+pub fn show_artifact(
+    shell: &Shell,
+    title: &str,
+    subtitle: &str,
+    body: &str,
+    open_url: Option<&str>,
+    status: &str,
+) {
+    PAYLOAD.with(|p| {
+        *p.borrow_mut() = Payload {
+            title: title.to_string(),
+            subtitle: subtitle.to_string(),
+            body: body.to_string(),
+            status: if status.is_empty() {
+                "Read-only".into()
+            } else {
+                status.to_string()
+            },
+            url: open_url.map(|u| u.to_string()),
+        };
+    });
+    panels::show(shell, PANEL_ID);
 }
 
 /// Open Construct with the active tab's sitemap (read-only). Toast if none.

@@ -1,8 +1,8 @@
 //! Page context menu: **Define** and **Search** when text is selected.
 //!
 //! Define → Free Dictionary API (network) with `webster` offline fallback.
-//! Search → new tab on Settings default engine **and** structured [`SearchPack`]
-//! (hits → FactSheet / Deep Thought / Reason).
+//! Search → new tab on Settings default engine **and** Construct side panel
+//! with a structured hit list ([`SearchPack`]).
 
 use crate::features::asx_search_pack;
 use crate::shell::{GtkShell, Shell};
