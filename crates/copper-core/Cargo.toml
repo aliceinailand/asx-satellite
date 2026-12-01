@@ -1,0 +1,28 @@
+[package]
+name = "copper-core"
+description = "Copper models and atomic persistence (no GTK, no WebKit)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+# float_roundtrip: Swift writes shortest-round-trip doubles; parse them back bit-exact.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+sha2 = "0.10"
+
+# Windows: FOLDERID_LocalAppData for the store root (crate::platform).
+[target.'cfg(windows)'.dependencies]
+directories.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

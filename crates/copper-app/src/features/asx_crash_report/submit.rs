@@ -1,0 +1,238 @@
+//! Optional GitHub Issues submission (token file required).
+
+use super::store::{
+    list_outbox, move_to_outbox, read_report, submitted_path, token_path,
+};
+use super::{GITHUB_OWNER, GITHUB_REPO};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_PER_HOUR: usize = 5;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct SubmittedLog {
+    #[serde(default)]
+    hashes: Vec<String>,
+    #[serde(default)]
+    recent: Vec<u64>,
+}
+
+pub fn token_available() -> bool {
+    std::fs::read_to_string(token_path())
+        .ok()
+        .is_some_and(|t| !t.trim().is_empty())
+}
+
+fn read_token() -> Result<String, String> {
+    let raw = std::fs::read_to_string(token_path())
+        .map_err(|_| "GitHub token file missing (~/.config/asx-satellite/github-token)".to_string())?;
+    let t = raw.trim().to_string();
+    if t.is_empty() {
+        return Err("GitHub token file is empty".into());
+    }
+    Ok(t)
+}
+
+pub fn backtrace_hash(backtrace: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(backtrace.as_bytes());
+    hex_encode(&h.finalize())
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const H: &[u8] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(H[(b >> 4) as usize] as char);
+        out.push(H[(b & 0xf) as usize] as char);
+    }
+    out
+}
+
+fn load_log_at(path: &Path) -> SubmittedLog {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_log_at(path: &Path, log: &SubmittedLog) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec_pretty(log).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+pub fn already_submitted_at(path: &Path, hash: &str) -> Result<bool, String> {
+    Ok(load_log_at(path).hashes.iter().any(|h| h == hash))
+}
+
+pub fn record_submission_at(path: &Path, hash: &str, success: bool) -> Result<(), String> {
+    let mut log = load_log_at(path);
+    if success {
+        if !log.hashes.iter().any(|h| h == hash) {
+            log.hashes.push(hash.to_string());
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        log.recent.push(now);
+        let cutoff = now.saturating_sub(3600);
+        log.recent.retain(|t| *t >= cutoff);
+        if log.hashes.len() > 500 {
+            let drop = log.hashes.len() - 500;
+            log.hashes.drain(0..drop);
+        }
+    }
+    save_log_at(path, &log)
+}
+
+fn rate_limited(path: &Path) -> bool {
+    let log = load_log_at(path);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let cutoff = now.saturating_sub(3600);
+    log.recent.iter().filter(|t| **t >= cutoff).count() >= MAX_PER_HOUR
+}
+
+fn crash_title(msg: &str) -> String {
+    let one_line: String = msg.chars().take(80).collect();
+    let one_line = one_line.replace('\n', " ").trim().to_string();
+    if one_line.is_empty() {
+        "[crash] unknown panic".into()
+    } else {
+        format!("[crash] {one_line}")
+    }
+}
+
+fn parse_issue_number(json: &str) -> Option<u64> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    v.get("number")?.as_u64()
+}
+
+async fn post_issue(token: &str, title: &str, body: &str) -> Result<u64, String> {
+    let client = reqwest::Client::builder()
+        .user_agent(format!(
+            "ASX-Satellite-CrashHandler/{}",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let url = format!("https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/issues");
+    let payload = serde_json::json!({
+        "title": title,
+        "body": body,
+        "labels": ["bug", "crash", "auto-reported"],
+    });
+
+    let resp = client
+        .post(&url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if status.is_success() {
+        return Ok(parse_issue_number(&text).unwrap_or(0));
+    }
+    if status.as_u16() == 422 && text.contains("label") {
+        let payload2 = serde_json::json!({ "title": title, "body": body });
+        let resp2 = client
+            .post(&url)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&payload2)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let status2 = resp2.status();
+        let text2 = resp2.text().await.unwrap_or_default();
+        if status2.is_success() {
+            return Ok(parse_issue_number(&text2).unwrap_or(0));
+        }
+        return Err(format!("GitHub {status2}: {text2}"));
+    }
+    Err(format!("GitHub {status}: {text}"))
+}
+
+/// Submit one report file. On network failure, moves it to outbox/.
+pub async fn submit_to_github(report_path: &Path) -> Result<u64, String> {
+    let report = read_report(report_path)?;
+    let hash = backtrace_hash(&report.backtrace);
+    let log_path = submitted_path();
+    if already_submitted_at(&log_path, &hash)? {
+        return Err("Duplicate — already reported.".into());
+    }
+    if rate_limited(&log_path) {
+        return Err("Rate limited (max 5 crash reports per hour).".into());
+    }
+    let token = read_token()?;
+    let title = crash_title(&report.panic_message);
+    let body = format!(
+        "```json\n{}\n```\n\n---\n*Reported by ASX Satellite crash handler.*",
+        serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+    );
+
+    match post_issue(&token, &title, &body).await {
+        Ok(num) => {
+            let _ = record_submission_at(&log_path, &hash, true);
+            let _ = std::fs::remove_file(report_path);
+            eprintln!("Crash report submitted: issue #{num}");
+            Ok(num)
+        }
+        Err(e) => {
+            let _ = move_to_outbox(report_path);
+            eprintln!("Crash report submission failed: {e}");
+            Err(e)
+        }
+    }
+}
+
+/// Retry outbox on the GTK main context (async).
+pub fn retry_outbox() {
+    if !token_available() {
+        return;
+    }
+    let paths = list_outbox();
+    if paths.is_empty() {
+        return;
+    }
+    glib::spawn_future_local(async move {
+        for path in paths {
+            match submit_to_github(&path).await {
+                Ok(n) => eprintln!("Crash report (outbox) submitted: issue #{n}"),
+                Err(e) => {
+                    eprintln!("Crash report (outbox) failed: {e}");
+                    if e.starts_with("Duplicate") {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    break;
+                }
+            }
+        }
+    });
+}
+
+/// Fire-and-forget submit; `done` runs on the GTK main loop.
+pub fn submit_async(report_path: PathBuf, done: impl FnOnce(Result<u64, String>) + 'static) {
+    glib::spawn_future_local(async move {
+        let result = submit_to_github(&report_path).await;
+        done(result);
+    });
+}

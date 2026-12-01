@@ -1,0 +1,366 @@
+/* Alison Scorpion Satellite — Production Style Guide v2
+   Source: alisonscorpion.com style-guide (Cosmic / Light / White).
+   Rules: purple owns identity+action; gold (#C8A35A) is weight/metadata only;
+   teal is measured data; no orange as brand or action. 8px rhythm; radii 5/8/14.
+   Copper remains only in CREDITS.md (MIT).
+*/
+
+/* —— Cosmic (dark) + Light (lilac paper) via prefers-color-scheme / libadwaita —— */
+window,
+.copper-root,
+window.copper {
+    /* Light · Lilac paper (default before dark media) */
+    --asx-canvas: #F7F4FC;
+    --asx-panel: #FFFFFF;
+    --asx-border: #D4C4EF;
+    --asx-text: #1A1228;
+    --asx-text-muted: #4A3F63;
+    --asx-brand: #6D28D9;
+    --asx-action: #6D28D9;
+    --asx-action-text: #F5EDD8;
+    --asx-gold: #A8863F;
+    --asx-data: #0E7490;
+    --asx-pass: #059669;
+    --asx-fail: #DC2626;
+
+    --window-bg-color: var(--asx-canvas);
+    --window-fg-color: var(--asx-text);
+    --headerbar-bg-color: var(--asx-panel);
+    --headerbar-fg-color: var(--asx-text);
+    --view-bg-color: var(--asx-canvas);
+    --view-fg-color: var(--asx-text);
+    --card-bg-color: var(--asx-panel);
+    --popover-bg-color: var(--asx-panel);
+    --dialog-bg-color: var(--asx-panel);
+    --sidebar-bg-color: var(--asx-panel);
+    --accent-bg-color: var(--asx-action);
+    --accent-color: var(--asx-action);
+    --accent-fg-color: var(--asx-action-text);
+
+    --semantic-weight: var(--asx-gold);
+    --semantic-data: var(--asx-data);
+    --semantic-pass: var(--asx-pass);
+    --semantic-fail: var(--asx-fail);
+
+    --asx-space-8: 8px;
+    --asx-radius-sm: 5px;
+    --asx-radius-control: 8px;
+    --asx-radius-card: 14px;
+
+    font-family: "IBM Plex Sans", "Inter", system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+    window,
+    .copper-root,
+    window.copper {
+        /* Cosmic — night instrument */
+        --asx-canvas: #0A0809;
+        --asx-panel: #13111A;
+        --asx-border: #2D1B4E;
+        --asx-text: #E8E6F0;
+        --asx-text-muted: #C4BFD4;
+        --asx-brand: #A78BFA;
+        --asx-action: #7C3AED;
+        --asx-action-text: #F5EDD8;
+        --asx-gold: #C8A35A;
+        --asx-data: #22D3EE;
+        --asx-pass: #34D399;
+        --asx-fail: #F87171;
+    }
+}
+
+/* White · literal working paper (opt-in class; Look has no third mode yet) */
+window.asx-edition-white,
+.asx-edition-white {
+    --asx-canvas: #FFFFFF;
+    --asx-panel: #FFFFFF;
+    --asx-border: #E8E4F0;
+    --asx-text: #0F0A1A;
+    --asx-text-muted: #2A2040;
+    --asx-brand: #6D28D9;
+    --asx-action: #5B21B6;
+    --asx-action-text: #FFFFFF;
+    --asx-gold: #A8925C;
+    --asx-data: #0E7490;
+    --asx-pass: #047857;
+    --asx-fail: #B91C1C;
+
+    --window-bg-color: var(--asx-canvas);
+    --window-fg-color: var(--asx-text);
+    --accent-bg-color: var(--asx-action);
+    --accent-color: var(--asx-action);
+    --accent-fg-color: var(--asx-action-text);
+}
+
+/* Record / mono surfaces */
+.asx-mono,
+.asx-container-id,
+tt, code {
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+/* Primary action — deep purple + ivory type; gold is never a button fill */
+button.suggested-action,
+button.asx-action,
+button.asx-new-container {
+    background-color: var(--asx-action);
+    color: var(--asx-action-text);
+    min-height: 32px;
+    padding: 0 16px;
+    border-radius: var(--asx-radius-control);
+    border: none;
+    font-weight: 500;
+}
+
+button.suggested-action:hover,
+button.asx-action:hover,
+button.asx-new-container:hover {
+    filter: brightness(1.06);
+}
+
+button.asx-new-container {
+    min-width: 32px;
+    padding: 4px;
+}
+
+button.asx-new-container:disabled {
+    opacity: 0.5;
+}
+
+/* Remove container — quiet foot control; destructive only after confirm */
+button.asx-remove-container {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 4px;
+}
+
+button.asx-remove-container:disabled {
+    opacity: 0.35;
+    filter: grayscale(1);
+}
+
+/* Gold / weight — metadata & warnings only */
+.asx-weight,
+.asx-container-metadata,
+.asx-warn {
+    color: var(--asx-gold);
+}
+
+/* Data / measure */
+.asx-data,
+.asx-container-id {
+    color: var(--asx-data);
+}
+
+/* Status chips — color + text label (a11y) */
+.asx-chip {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: var(--asx-radius-sm);
+    font-size: 11px;
+    font-weight: 600;
+}
+.asx-chip.pass { color: var(--asx-pass); }
+.asx-chip.fail { color: var(--asx-fail); }
+.asx-chip.hold { color: var(--asx-gold); }
+.asx-chip.measured { color: var(--asx-data); }
+
+.asx-container-surface {
+    background-color: var(--asx-canvas);
+    color: var(--asx-text);
+    padding: var(--asx-space-8);
+    -gtk-icon-palette: success var(--asx-brand);
+}
+
+.asx-container-list row {
+    padding: 6px 12px;
+    border-radius: var(--asx-radius-sm);
+}
+.asx-container-list row:hover {
+    opacity: 0.92;
+}
+
+headerbar.asx-header {
+    background-color: var(--asx-panel);
+    border-bottom: 1px solid var(--asx-border);
+}
+headerbar.asx-header .title {
+    font-weight: 600;
+    font-size: 16px;
+    color: var(--asx-brand);
+}
+
+/* Cards / dialogs — 14px radius */
+.copper-card,
+find-bar,
+.asx-card {
+    border-radius: var(--asx-radius-card);
+}
+
+/* Focus — visible, data-teal when possible */
+button:focus-visible,
+.asx-container-list row:focus-visible,
+.copper-row:focus-visible,
+.tab-pill:focus-visible {
+    outline: 2px solid var(--asx-data);
+    outline-offset: 2px;
+}
+
+/* Kill upstream orange leftovers if any theme leaks them into accents */
+@define-color orange_1 #7C3AED;
+@define-color orange_2 #A78BFA;
+@define-color orange_3 #6D28D9;
+@define-color orange_4 #5B21B6;
+@define-color orange_5 #4C1D95;
+
+/* Tab groups — Style Guide v2 Cosmic literals (GTK parses hex more reliably than var() in box-shadow) */
+.folder-head .folder-mark,
+.group-leader .group-chevron,
+.tab-pill.group-leader .group-chevron,
+.tab-pill.group-chip {
+    color: #A78BFA;
+}
+.folder-head .count,
+.group-leader .group-count,
+.tab-pill.group-chip .count {
+    color: #C8A35A;
+    font-size: 11px;
+    font-weight: 600;
+}
+.folder-head.asx-group,
+.group-leader {
+    box-shadow: inset 3px 0 0 #A78BFA;
+}
+.tab-pill.in-group,
+.tab-pill.group-chip,
+.tab-pill.group-leader,
+.group-child {
+    background-color: #13111A;
+}
+.tab-pill.in-group,
+.tab-pill.group-child {
+    box-shadow: inset 0 -2px 0 #C8A35A;
+    /* Indent comes from set_margin_start in Rust — do not zero it here. */
+}
+/* Selected child still reads as in-group (gold rail + purple edge). */
+.tab-pill.live.in-group,
+.tab-pill.live.group-child {
+    box-shadow: inset 3px 0 0 #A78BFA, inset 0 -2px 0 #C8A35A, 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+.tab-pill.group-leader {
+    box-shadow: inset 0 -2px 0 #A78BFA;
+}
+.tab-pill.group-child {
+    border-left: 2px solid #A78BFA;
+}
+.tab-pill.group-chip {
+    border-radius: 8px;
+    min-width: 36px;
+    padding: 0 8px;
+}
+.group-leader .group-chevron,
+.tab-pill.group-leader .group-chevron {
+    margin-right: 2px;
+    min-width: 16px;
+    padding: 0;
+}
+.group-leader .group-parent-mark,
+.tab-pill.group-leader .group-parent-mark {
+    color: #A78BFA;
+    margin-right: 2px;
+    opacity: 0.95;
+}
+.group-leader .group-count {
+    margin-right: 4px;
+}
+/* Left-rail children: nest under leader title + purple rail. */
+.copper-row.group-child,
+.copper-row.in-group {
+    box-shadow: inset 3px 0 0 #A78BFA;
+    background-color: #13111A;
+}
+.copper-row.group-child .title,
+.copper-row.in-group .title {
+    opacity: 0.92;
+}
+.copper-row.live.group-child,
+.copper-row.live.in-group {
+    box-shadow: inset 3px 0 0 #A78BFA, 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+.group-child {
+    border-left: none;
+    padding-left: 2px;
+}
+
+@media (prefers-color-scheme: light) {
+    .folder-head .folder-mark,
+    .group-leader .group-chevron,
+    .tab-pill.group-leader .group-chevron,
+    .tab-pill.group-chip {
+        color: #6D28D9;
+    }
+    .group-leader .group-parent-mark,
+    .tab-pill.group-leader .group-parent-mark {
+        color: #6D28D9;
+    }
+    .folder-head .count,
+    .group-leader .group-count,
+    .tab-pill.group-chip .count {
+        color: #A8863F;
+    }
+    .folder-head.asx-group,
+    .group-leader {
+        box-shadow: inset 3px 0 0 #6D28D9;
+    }
+    .tab-pill.in-group,
+    .tab-pill.group-chip,
+    .tab-pill.group-leader,
+    .group-child {
+        background-color: #FFFFFF;
+    }
+    .tab-pill.in-group,
+    .tab-pill.group-child {
+        box-shadow: inset 0 -2px 0 #A8863F;
+    }
+    .tab-pill.live.in-group,
+    .tab-pill.live.group-child {
+        box-shadow: inset 3px 0 0 #6D28D9, inset 0 -2px 0 #A8863F, 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+    .tab-pill.group-child {
+        border-left: 2px solid #6D28D9;
+    }
+    .tab-pill.group-leader {
+        box-shadow: inset 0 -2px 0 #6D28D9;
+    }
+    .copper-row.group-child,
+    .copper-row.in-group {
+        box-shadow: inset 3px 0 0 #6D28D9;
+        background-color: #FFFFFF;
+    }
+    .copper-row.live.group-child,
+    .copper-row.live.in-group {
+        box-shadow: inset 3px 0 0 #6D28D9, 0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+    .group-child {
+        border-left: none;
+    }
+}
+
+/* Active container = scorpion mark; tint comes from pixbuf (green/red/orange). */
+button.asx-active-indicator {
+    padding: 2px;
+    opacity: 0.95;
+}
+
+/* Tiny VPN provider name beside the scorpion (WARP / Proton / GuardWire). */
+label.vpn-provider-badge {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: #A78BFA;
+    padding: 1px 5px;
+    border-radius: 6px;
+    border: 1px solid rgba(167, 139, 250, 0.55);
+    background-color: rgba(167, 139, 250, 0.12);
+}

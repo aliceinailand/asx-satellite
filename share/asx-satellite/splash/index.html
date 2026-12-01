@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ASX Satellite</title>
+<style>
+  /* ASX Style Guide v2 — Cosmic edition
+     Canvas #0A0809 · Brand #A78BFA · Action #7C3AED · Ivory #F5EDD8 */
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0A0809;
+    font-family: "IBM Plex Sans", Inter, Outfit, "Segoe UI", system-ui, sans-serif;
+    user-select: none;
+    pointer-events: none;
+  }
+  #c {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  #still {
+    display: none;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    background: #0A0809;
+  }
+  body.still-mode #c,
+  body.still-mode .overlay { display: none; }
+  body.still-mode #still { display: block; }
+  .overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .title {
+    position: absolute;
+    bottom: 18%;
+    left: 50%;
+    transform: translateX(-50%) scale(0.3);
+    opacity: 0;
+    font-size: 2.35rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    /* Action type (ivory) with Universe purple identity glow */
+    color: #F5EDD8;
+    text-shadow:
+      0 0 12px rgba(167, 139, 250, 0.95),
+      0 0 28px rgba(124, 58, 237, 0.75),
+      0 0 48px rgba(124, 58, 237, 0.35),
+      0 1px 0 #7C3AED;
+    white-space: nowrap;
+  }
+  /* Init progress — Rust drives via window.__asxSetProgress(pct). Bar only. */
+  #progress-container {
+    position: absolute;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 300px;
+    z-index: 5;
+  }
+  #progress-track {
+    width: 100%;
+    height: 3px;
+    background: rgba(255, 255, 255, 0.1);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  #progress-fill {
+    width: 0%;
+    height: 100%;
+    background: linear-gradient(90deg, #7C3AED, #A78BFA);
+    border-radius: 2px;
+    transition: width 0.25s ease-out;
+  }
+  body.still-mode #progress-container { display: none; }
+  .title.blast {
+    animation: blast 0.8s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+  }
+  @keyframes blast {
+    0% {
+      opacity: 0;
+      transform: translateX(-50%) scale(0.3);
+      filter: blur(10px);
+    }
+    70% {
+      opacity: 1;
+      transform: translateX(-50%) scale(1.05);
+      filter: blur(0);
+    }
+    100% {
+      opacity: 1;
+      transform: translateX(-50%) scale(1);
+      filter: blur(0);
+    }
+  }
+  .shockwave {
+    position: absolute;
+    top: 42%;
+    left: 50%;
+    width: 10px;
+    height: 10px;
+    border: 2px solid rgba(167, 139, 250, 0.55);
+    border-radius: 50%;
+    transform: translate(-50%, -50%) scale(0);
+    opacity: 0;
+  }
+  .shockwave.blast {
+    animation: shockwave 0.6s ease-out forwards;
+  }
+  @keyframes shockwave {
+    0% { transform: translate(-50%, -50%) scale(0); opacity: 1; }
+    100% { transform: translate(-50%, -50%) scale(40); opacity: 0; }
+  }
+  .fade {
+    position: absolute;
+    inset: 0;
+    background: #0A0809;
+    opacity: 0;
+    transition: opacity 0.3s ease;
+  }
+  .fade.out { opacity: 1; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<img id="still" alt="Alison Scorpion Satellite" src="assets/launch-still.jpg" />
+<div class="overlay">
+  <div class="shockwave" id="shockwave"></div>
+  <div class="title" id="title">Alison Scorpion Satellite</div>
+  <div class="fade" id="fade"></div>
+</div>
+<div id="progress-container" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Loading">
+  <div id="progress-track"><div id="progress-fill"></div></div>
+</div>
+<script src="lib/three.min.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  window.__asxSetProgress = function (pct) {
+    var n = Math.max(0, Math.min(100, Number(pct) || 0));
+    var fill = document.getElementById("progress-fill");
+    var box = document.getElementById("progress-container");
+    if (fill) fill.style.width = n + "%";
+    if (box) box.setAttribute("aria-valuenow", String(Math.round(n)));
+  };
+
+  // Total dwell ~5.6s (matches Rust SPLASH_MS). Title blasts at 3.5s and
+  // holds through end so “Alison Scorpion Satellite” reads a beat longer.
+  const TIMELINE = {
+    orbit:     { start: 0.0, end: 2.0 },
+    flyover:   { start: 2.0, end: 3.0 },
+    transform: { start: 3.0, end: 3.5 },
+    textBlast: { start: 3.5, end: 4.3 },
+    hold:      { start: 4.3, end: 5.5 },
+  };
+
+  function easeInOutCubic(t) {
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  }
+
+  function wantStill() {
+    if (/[?&]still=1\b/.test(location.search)) return true;
+    if (window.ASX_SPLASH_STILL === true) return true;
+    try {
+      var c = document.createElement("canvas");
+      var gl = c.getContext("webgl2") || c.getContext("webgl")
+            || c.getContext("experimental-webgl");
+      if (!gl) return true;
+      if (typeof THREE === "undefined") return true;
+    } catch (e) {
+      return true;
+    }
+    return false;
+  }
+
+  function showStill(reason) {
+    document.body.classList.add("still-mode");
+    var img = document.getElementById("still");
+    // Prefer inlined data URI when Rust rewrote the src.
+    if (img && !img.complete) {
+      img.addEventListener("error", function () {
+        img.style.display = "none";
+        document.body.style.background = "#0a0618";
+      }, { once: true });
+    }
+    if (typeof console !== "undefined" && console.info) {
+      console.info("asx splash: still mode (" + reason + ")");
+    }
+  }
+
+  if (wantStill()) {
+    showStill(/[?&]still=1\b/.test(location.search) || window.ASX_SPLASH_STILL
+      ? "skip-animation"
+      : "no-webgl");
+    return;
+  }
+
+  const canvas = document.getElementById("c");
+  var renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({
+      canvas: canvas,
+      antialias: true,
+      alpha: false,
+    });
+  } catch (e) {
+    showStill("webgl-renderer-failed");
+    return;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  renderer.setClearColor(0x0a0809, 1); // Cosmic black
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(
+    45,
+    window.innerWidth / Math.max(window.innerHeight, 1),
+    0.1,
+    200
+  );
+  // Fixed camera, slightly above the equator, looking at Earth.
+  camera.position.set(0, 1.2, 5.5);
+  camera.lookAt(0, 0, 0);
+
+  const ambient = new THREE.AmbientLight(0xa78bfa, 0.35); // brand wash
+  scene.add(ambient);
+  const sun = new THREE.DirectionalLight(0xffffff, 1.15);
+  sun.position.set(4, 3, 5);
+  scene.add(sun);
+  const rim = new THREE.DirectionalLight(0x7c3aed, 0.35);
+  rim.position.set(-3, 1, -2);
+  scene.add(rim);
+
+  // --- Stars ---
+  (function makeStars() {
+    const count = 500;
+    const positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const r = 20 + Math.random() * 30;
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(2 * Math.random() - 1);
+      positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+      positions[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta);
+      positions[i * 3 + 2] = r * Math.cos(phi);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.PointsMaterial({
+      color: 0xffffff,
+      size: 0.04,
+      transparent: true,
+      opacity: 0.8,
+      sizeAttenuation: true,
+      depthWrite: false,
+    });
+    scene.add(new THREE.Points(geo, mat));
+  })();
+
+  // --- Earth ---
+  const earthGeo = new THREE.SphereGeometry(1, 48, 48);
+  const earthMat = new THREE.MeshPhongMaterial({
+    color: 0x2196f3,
+    emissive: 0x0a2040,
+    shininess: 18,
+    specular: 0x335577,
+  });
+  // Soft green land patches via a second translucent sphere offset — cheap look.
+  const earth = new THREE.Mesh(earthGeo, earthMat);
+  scene.add(earth);
+
+  const landGeo = new THREE.SphereGeometry(1.002, 32, 32);
+  const landMat = new THREE.MeshPhongMaterial({
+    color: 0x4caf50,
+    transparent: true,
+    opacity: 0.35,
+    shininess: 8,
+  });
+  const land = new THREE.Mesh(landGeo, landMat);
+  // Slight UV-ish offset so green isn't uniform.
+  land.rotation.y = 0.7;
+  land.rotation.z = 0.3;
+  earth.add(land);
+
+  const atmo = new THREE.Mesh(
+    new THREE.SphereGeometry(1.05, 32, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0x4488ff,
+      transparent: true,
+      opacity: 0.15,
+      side: THREE.BackSide,
+    })
+  );
+  scene.add(atmo);
+
+  // --- Satellite (classic LEO craft: silver bus + gold dish + teal/purple wings) ---
+  // MeshBasicMaterial + oversized silhouette so it reads clearly beside Earth.
+  // ASX Cosmic tokens: ivory bus, deep purple panels, teal cells, champagne dish.
+  const satellite = new THREE.Group();
+  const bodyMat = new THREE.MeshBasicMaterial({ color: 0xe8e6f0 });
+  const panelMat = new THREE.MeshBasicMaterial({ color: 0x7c3aed });
+  const panelCell = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
+  const goldMat = new THREE.MeshBasicMaterial({ color: 0xc8a35a });
+  const darkMat = new THREE.MeshBasicMaterial({ color: 0x2d1b4e });
+  const glowMat = new THREE.MeshBasicMaterial({
+    color: 0xa78bfa,
+    transparent: true,
+    opacity: 0.45,
+    depthWrite: false,
+  });
+
+  // Central bus (boxy spacecraft body)
+  const bus = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.42), bodyMat);
+  satellite.add(bus);
+  const bay = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.1, 0.12), darkMat);
+  bay.position.set(0, -0.14, 0.05);
+  satellite.add(bay);
+  // Antenna mast + tip
+  const boom = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.55, 8), bodyMat);
+  boom.position.set(0, 0.38, 0);
+  satellite.add(boom);
+  const tip = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 10), goldMat);
+  tip.position.set(0, 0.68, 0);
+  satellite.add(tip);
+  // High-gain dish (sovereign champagne) facing +Z toward camera at start
+  const dish = new THREE.Mesh(
+    new THREE.SphereGeometry(0.16, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.55),
+    goldMat
+  );
+  dish.position.set(0, 0.02, 0.28);
+  dish.rotation.x = -Math.PI * 0.15;
+  satellite.add(dish);
+  const dishStem = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.024, 0.12, 8), bodyMat);
+  dishStem.position.set(0, 0.0, 0.18);
+  dishStem.rotation.x = Math.PI / 2;
+  satellite.add(dishStem);
+  // Wide solar wings — unmistakable satellite silhouette (cross / H shape)
+  function makeWing(sign) {
+    const wing = new THREE.Group();
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.04, 0.42), panelMat);
+    const cells = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.016, 0.36), panelCell);
+    cells.position.y = 0.024;
+    // Grid lines (dark strips) for solar-array look
+    for (let i = -3; i <= 3; i++) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.03, 0.38), darkMat);
+      strip.position.set(i * 0.15, 0.028, 0);
+      wing.add(strip);
+    }
+    const hinge = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.08, 0.1), darkMat);
+    hinge.position.x = -sign * 0.58;
+    wing.add(panel, cells, hinge);
+    wing.position.x = sign * 0.88;
+    return wing;
+  }
+  satellite.add(makeWing(-1), makeWing(1));
+  // Tiny brand halo (kept small so it does not wash out the craft)
+  const glow = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 12), glowMat);
+  glow.position.set(0, 0, 0);
+  glow.renderOrder = -1;
+  satellite.add(glow);
+
+  const SAT_SCALE = 0.4;
+  const ORBIT_R = 2.05;
+  satellite.scale.setScalar(SAT_SCALE);
+  // Start just right of Earth, fully inside the frame.
+  satellite.position.set(ORBIT_R, 0.15, 0.9);
+  scene.add(satellite);
+
+  // Faint Universe-purple trail
+  const trailMax = 48;
+  const trailPositions = new Float32Array(trailMax * 3);
+  const trailGeo = new THREE.BufferGeometry();
+  trailGeo.setAttribute("position", new THREE.BufferAttribute(trailPositions, 3));
+  const trailMat = new THREE.LineBasicMaterial({
+    color: 0xa78bfa,
+    transparent: true,
+    opacity: 0.5,
+  });
+  const trail = new THREE.Line(trailGeo, trailMat);
+  scene.add(trail);
+  const trailPts = [];
+
+  function pushTrail(x, y, z) {
+    trailPts.push(new THREE.Vector3(x, y, z));
+    if (trailPts.length > trailMax) trailPts.shift();
+    const arr = trail.geometry.attributes.position.array;
+    for (let i = 0; i < trailMax; i++) {
+      const p = trailPts[Math.min(i, trailPts.length - 1)] || trailPts[0];
+      if (!p) {
+        arr[i * 3] = arr[i * 3 + 1] = arr[i * 3 + 2] = 0;
+        continue;
+      }
+      const src = trailPts[Math.max(0, trailPts.length - trailMax + i)] || p;
+      arr[i * 3] = src.x;
+      arr[i * 3 + 1] = src.y;
+      arr[i * 3 + 2] = src.z;
+    }
+    trail.geometry.setDrawRange(0, Math.max(trailPts.length - 1, 0));
+    trail.geometry.attributes.position.needsUpdate = true;
+  }
+
+  // --- Scorpion billboard (grows to cover Earth; brand purple) ---
+  // Earth radius = 1 → diameter 2. Plane 2.2 × scale ~1.15 covers the globe.
+  const SCORPION_BASE = 2.4;
+  const SCORPION_COVER = 1.35; // final scale — mark blankets the Earth disc
+  let scorpion = null;
+  const scorpionGroup = new THREE.Group();
+  scorpionGroup.visible = false;
+  scorpionGroup.position.set(0, 0, 1.15); // in front of Earth, centered
+  scene.add(scorpionGroup);
+
+  function makePrimitiveScorpion() {
+    // Universe purple / deep purple (style guide identity + action)
+    const purple = new THREE.MeshPhongMaterial({
+      color: 0xa78bfa,
+      emissive: 0x7c3aed,
+      emissiveIntensity: 0.35,
+      shininess: 60,
+      transparent: true,
+      opacity: 1,
+    });
+    const g = new THREE.Group();
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.28, 0.9), purple);
+    g.add(torso);
+    for (let i = 0; i < 5; i++) {
+      const s = new THREE.Mesh(
+        new THREE.SphereGeometry(0.12 - i * 0.012, 10, 10),
+        purple.clone()
+      );
+      s.position.set(0, 0.12 + Math.sin((i / 4) * Math.PI) * 0.35, -0.55 - i * 0.2);
+      g.add(s);
+    }
+    const clawL = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.4, 8), purple.clone());
+    const clawR = clawL.clone();
+    clawL.position.set(-0.45, 0.05, 0.55);
+    clawR.position.set(0.45, 0.05, 0.55);
+    clawL.rotation.z = 0.6;
+    clawR.rotation.z = -0.6;
+    clawL.rotation.x = Math.PI / 2;
+    clawR.rotation.x = Math.PI / 2;
+    g.add(clawL, clawR);
+    g.scale.setScalar(1.0);
+    return g;
+  }
+
+  function setScorpionOpacity(op) {
+    scorpionGroup.traverse(function (obj) {
+      if (obj.material) {
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach(function (m) {
+            m.transparent = true;
+            m.opacity = op;
+          });
+        } else {
+          obj.material.transparent = true;
+          obj.material.opacity = op;
+        }
+      }
+    });
+  }
+
+  function setSatelliteOpacity(op) {
+    satellite.traverse(function (obj) {
+      if (!obj.material) return;
+      var mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      mats.forEach(function (m) {
+        m.transparent = true;
+        // Keep glow softer than the craft body.
+        m.opacity = m.color && m.color.getHex && m.color.getHex() === 0xa78bfa
+          ? op * 0.45
+          : op;
+      });
+    });
+  }
+
+  const loader = new THREE.TextureLoader();
+  let texTried = 0;
+  const texCandidates = [
+    "assets/scorpion-icon.png",
+    "assets/scorpion-brand.png",
+    "assets/scorpion.png",
+  ];
+
+  function tryLoadScorpion() {
+    if (texTried >= texCandidates.length) {
+      scorpion = makePrimitiveScorpion();
+      scorpionGroup.add(scorpion);
+      setScorpionOpacity(0);
+      return;
+    }
+    const url = texCandidates[texTried++];
+    loader.load(
+      url,
+      function (texture) {
+        texture.minFilter = THREE.LinearFilter;
+        texture.magFilter = THREE.LinearFilter;
+        const mat = new THREE.MeshBasicMaterial({
+          map: texture,
+          transparent: true,
+          opacity: 0,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        // Large plane so SCORPION_COVER scale blankets the Earth sphere.
+        const mesh = new THREE.Mesh(
+          new THREE.PlaneGeometry(SCORPION_BASE, SCORPION_BASE),
+          mat
+        );
+        scorpion = mesh;
+        scorpionGroup.add(mesh);
+      },
+      undefined,
+      function () {
+        tryLoadScorpion();
+      }
+    );
+  }
+  tryLoadScorpion();
+
+  let textBlasted = false;
+  let fading = false;
+  const start = performance.now();
+  let orbitEndPos = new THREE.Vector3(ORBIT_R, 0.35, 0.4);
+  // ?freeze=0.4 holds the timeline at that second (probe / QA).
+  const freezeMatch = /[?&]freeze=([0-9.]+)/.exec(location.search);
+  const freezeAt = freezeMatch ? parseFloat(freezeMatch[1]) : NaN;
+
+  function placeSatelliteOnOrbit(t) {
+    // Start just right of Earth (+X, slightly toward camera). Hold ~0.6s so silhouette reads.
+    const spinT = Math.max(0, t - 0.6);
+    const angle = (spinT / Math.max(0.001, TIMELINE.orbit.end - 0.6)) * Math.PI * 2;
+    const x = Math.cos(angle) * ORBIT_R;
+    const z = Math.sin(angle) * ORBIT_R * 0.7 + 0.55; // bias toward camera, stay on-screen
+    const y = 0.12 + Math.sin(angle) * 0.18;
+    satellite.position.set(x, y, z);
+    satellite.scale.setScalar(SAT_SCALE);
+    // Billboard so H-silhouette (wings left/right) faces the camera.
+    satellite.quaternion.copy(camera.quaternion);
+    satellite.visible = true;
+    setSatelliteOpacity(1);
+    pushTrail(x, y, z);
+    orbitEndPos.set(x, y, z);
+  }
+
+  function animate(now) {
+    var t = (now - start) / 1000;
+    if (!isNaN(freezeAt)) {
+      t = freezeAt;
+      // Seed orbit-end pose so flyover/transform freezes land correctly.
+      if (t >= TIMELINE.orbit.end) placeSatelliteOnOrbit(TIMELINE.orbit.end - 0.001);
+    }
+
+    earth.rotation.y += isNaN(freezeAt) ? 0.001 : 0;
+    atmo.rotation.y += isNaN(freezeAt) ? 0.0007 : 0;
+
+    // Billboard scorpion toward camera
+    if (scorpion && scorpion.isMesh) {
+      scorpion.quaternion.copy(camera.quaternion);
+    }
+
+    if (t < TIMELINE.orbit.end) {
+      placeSatelliteOnOrbit(t);
+      scorpionGroup.visible = false;
+      trail.visible = true;
+    } else if (t < TIMELINE.flyover.end) {
+      const progress = (t - TIMELINE.flyover.start) /
+        (TIMELINE.flyover.end - TIMELINE.flyover.start);
+      const eased = easeInOutCubic(progress);
+      const sx = orbitEndPos.x * (1 - eased);
+      const sy = orbitEndPos.y + eased * 1.0;
+      const sz = orbitEndPos.z * (1 - eased) + eased * 3.2;
+      satellite.position.set(sx, sy, sz);
+      satellite.scale.setScalar(SAT_SCALE + eased * 0.9);
+      satellite.quaternion.copy(camera.quaternion);
+      satellite.visible = true;
+      scorpionGroup.visible = false;
+      trail.visible = progress < 0.85;
+      if (trail.visible) pushTrail(sx, sy, sz);
+      trailMat.opacity = 0.5 * (1 - eased);
+    } else if (t < TIMELINE.transform.end) {
+      const progress = (t - TIMELINE.transform.start) /
+        (TIMELINE.transform.end - TIMELINE.transform.start);
+      const eased = easeInOutCubic(progress);
+      satellite.position.set(0, 0.15, 1.2);
+      satellite.scale.setScalar(SAT_SCALE * (1 - eased));
+      setSatelliteOpacity(1 - eased);
+      satellite.visible = eased < 1;
+      trail.visible = false;
+
+      scorpionGroup.visible = progress > 0;
+      scorpionGroup.position.set(0, 0, 1.15);
+      setScorpionOpacity(Math.min(1, progress * 1.4));
+      const grow = 0.35 + eased * (SCORPION_COVER - 0.35);
+      const bounce = 1.0 + Math.sin(progress * Math.PI) * 0.08;
+      scorpionGroup.scale.setScalar(grow * bounce);
+    } else {
+      satellite.visible = false;
+      trail.visible = false;
+      scorpionGroup.visible = true;
+      scorpionGroup.position.set(0, 0, 1.15);
+      setScorpionOpacity(1);
+      const settle = Math.min(1, (t - TIMELINE.transform.end) / 0.25);
+      const cover = SCORPION_COVER * (1.06 - settle * 0.06);
+      scorpionGroup.scale.setScalar(cover);
+    }
+
+    if (t >= TIMELINE.textBlast.start && !textBlasted) {
+      document.getElementById("title").classList.add("blast");
+      document.getElementById("shockwave").classList.add("blast");
+      textBlasted = true;
+    }
+
+    if (t >= 5.2 && !fading && /[?&]fade=1\b/.test(location.search)) {
+      fading = true;
+      document.getElementById("fade").classList.add("out");
+    }
+
+    renderer.render(scene, camera);
+    if (isNaN(freezeAt)) requestAnimationFrame(animate);
+  }
+
+  window.addEventListener("resize", function () {
+    const w = window.innerWidth;
+    const h = Math.max(window.innerHeight, 1);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h, false);
+  });
+
+  requestAnimationFrame(animate);
+})();
+</script>
+</body>
+</html>

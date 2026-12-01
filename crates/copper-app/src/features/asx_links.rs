@@ -1,0 +1,341 @@
+//! Extract Links — list internal / external / media links on the current page.
+
+use crate::actions::{Command, register_action, register_command};
+use crate::features::ui;
+use crate::shell::{GtkShell, Shell};
+use copper_engine::{PageView, World};
+use copper_shell_core::OpenTab;
+use gtk4 as gtk;
+use gtk4::gdk;
+use gtk4::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use serde::Deserialize;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const MAX_SHOW: usize = 200;
+
+const EXTRACT_JS: &str = r#"(function(){
+  var links = [];
+  var seen = {};
+  document.querySelectorAll('a[href]').forEach(function(a){
+    var href = a.href;
+    if (!href || href.indexOf('javascript:') === 0 || href === '#') return;
+    if (seen[href]) return;
+    seen[href] = 1;
+    var text = (a.innerText || a.textContent || '').trim().substring(0, 80);
+    var path = href.split('?')[0];
+    var ext = path.split('.').pop().toLowerCase();
+    var mediaExts = ['pdf','jpg','jpeg','png','gif','svg','mp3','mp4','webm','doc','docx','xls','xlsx','csv','zip','webp','avif'];
+    var isMedia = mediaExts.indexOf(ext) !== -1;
+    var isInternal = false;
+    try { isInternal = (new URL(href)).origin === location.origin; } catch(e) {}
+    links.push({href: href, text: text, internal: isInternal, media: isMedia, ext: ext});
+  });
+  return JSON.stringify(links);
+})()"#;
+
+#[derive(Debug, Clone, Deserialize)]
+struct LinkRow {
+    href: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    internal: bool,
+    #[serde(default)]
+    media: bool,
+    #[serde(default)]
+    ext: String,
+}
+
+fn extract_active(shell: &Shell) {
+    let Some(page) = shell.active_page() else {
+        shell.toast("No active tab");
+        return;
+    };
+    let domain = shell
+        .browser()
+        .active_id()
+        .and_then(|id| shell.browser().tab(&id).map(|t| t.url.clone()))
+        .and_then(|u| crate::features::asx_session_stats::domain_of(&u))
+        .unwrap_or_else(|| "page".into());
+    let weak = shell.downgrade();
+    glib::spawn_future_local(async move {
+        let raw = match page.eval(EXTRACT_JS, &World::Page).await {
+            Ok(v) => v.as_str().unwrap_or("[]").to_string(),
+            Err(e) => {
+                if let Some(s) = weak.upgrade() {
+                    s.toast(&format!("Extract failed: {e}"));
+                }
+                return;
+            }
+        };
+        let links: Vec<LinkRow> = serde_json::from_str(&raw).unwrap_or_default();
+        let Some(s) = weak.upgrade() else { return };
+        present_links(&s, &domain, links);
+    });
+}
+
+fn present_links(shell: &Shell, domain: &str, mut links: Vec<LinkRow>) {
+    let total = links.len();
+    let truncated = total > MAX_SHOW;
+    if truncated {
+        links.truncate(MAX_SHOW);
+    }
+
+    let mut internal = Vec::new();
+    let mut external = Vec::new();
+    let mut media = Vec::new();
+    for l in links {
+        if l.media {
+            media.push(l);
+        } else if l.internal {
+            internal.push(l);
+        } else {
+            external.push(l);
+        }
+    }
+
+    let dialog = adw::Dialog::new();
+    dialog.set_title(&format!("Links — {domain}"));
+    dialog.set_content_width(720);
+    dialog.set_content_height(520);
+
+    let view = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    header.set_show_end_title_buttons(true);
+    let title = gtk::Label::new(Some(&format!(
+        "{} links ({} internal, {} external, {} media){}",
+        total,
+        internal.len(),
+        external.len(),
+        media.len(),
+        if truncated {
+            format!(" — showing first {MAX_SHOW}")
+        } else {
+            String::new()
+        }
+    )));
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    header.set_title_widget(Some(&title));
+    view.add_top_bar(&header);
+
+    let checks: Rc<RefCell<Vec<(gtk::CheckButton, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+
+    if total == 0 {
+        list.append(&{
+            let row = gtk::ListBoxRow::new();
+            row.set_child(Some(&ui::empty("No links found on this page.")));
+            row
+        });
+    } else {
+        append_section(&list, &checks, "Internal", &internal);
+        append_section(&list, &checks, "External", &external);
+        append_section(&list, &checks, "Media", &media);
+    }
+
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    body.set_margin_top(8);
+    body.set_margin_bottom(8);
+    body.set_margin_start(12);
+    body.set_margin_end(12);
+    body.append(&ui::scroller(&list));
+
+    let foot = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    foot.set_halign(gtk::Align::End);
+
+    let copy = gtk::Button::with_label("Copy URLs");
+    copy.add_css_class("pill");
+    let checks_c = checks.clone();
+    let weak = shell.downgrade();
+    copy.connect_clicked(move |_| {
+        let urls: Vec<String> = checks_c
+            .borrow()
+            .iter()
+            .filter(|(c, _)| c.is_active())
+            .map(|(_, u)| u.clone())
+            .collect();
+        if let Some(display) = gdk::Display::default() {
+            display.clipboard().set_text(&urls.join("\n"));
+        }
+        if let Some(s) = weak.upgrade() {
+            s.toast(&format!("Copied {} URLs", urls.len()));
+        }
+    });
+    foot.append(&copy);
+
+    let open_sel = gtk::Button::with_label("Open Selected");
+    open_sel.add_css_class("pill");
+    open_sel.add_css_class("suggested-action");
+    let checks_o = checks.clone();
+    let weak = shell.downgrade();
+    let d_open = dialog.clone();
+    open_sel.connect_clicked(move |_| {
+        let urls: Vec<String> = checks_o
+            .borrow()
+            .iter()
+            .filter(|(c, _)| c.is_active())
+            .map(|(_, u)| u.clone())
+            .collect();
+        let Some(s) = weak.upgrade() else { return };
+        if urls.len() > 20 {
+            confirm_open_many(&s, urls, &d_open);
+        } else {
+            open_urls_staggered(&s, urls);
+            d_open.close();
+        }
+    });
+    foot.append(&open_sel);
+
+    let close = gtk::Button::with_label("Close");
+    close.add_css_class("pill");
+    let d = dialog.clone();
+    close.connect_clicked(move |_| {
+        d.close();
+    });
+    foot.append(&close);
+    body.append(&foot);
+
+    view.set_content(Some(&body));
+    dialog.set_child(Some(&view));
+    dialog.present(Some(shell.window()));
+}
+
+fn append_section(
+    list: &gtk::ListBox,
+    checks: &Rc<RefCell<Vec<(gtk::CheckButton, String)>>>,
+    title: &str,
+    rows: &[LinkRow],
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let cap = gtk::Label::new(Some(&format!("{title} ({})", rows.len())));
+    cap.add_css_class("heading");
+    cap.set_xalign(0.0);
+    cap.set_margin_start(8);
+    cap.set_margin_top(8);
+    let row = gtk::ListBoxRow::new();
+    row.set_activatable(false);
+    row.set_selectable(false);
+    row.set_child(Some(&cap));
+    list.append(&row);
+
+    for l in rows {
+        let cb = gtk::CheckButton::new();
+        cb.set_active(true);
+        let label = if l.text.is_empty() {
+            l.href.clone()
+        } else {
+            format!("{}\n{}", l.text, l.href)
+        };
+        let lab = gtk::Label::new(Some(&label));
+        lab.set_xalign(0.0);
+        lab.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        lab.set_wrap(true);
+        lab.set_max_width_chars(64);
+        lab.set_hexpand(true);
+        let h = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        h.set_margin_start(8);
+        h.set_margin_end(8);
+        h.set_margin_top(2);
+        h.set_margin_bottom(2);
+        h.append(&cb);
+        h.append(&lab);
+        if l.media && !l.ext.is_empty() {
+            let badge = gtk::Label::new(Some(&l.ext.to_ascii_uppercase()));
+            badge.add_css_class("dim-label");
+            h.append(&badge);
+        }
+        let row = gtk::ListBoxRow::new();
+        row.set_activatable(false);
+        row.set_child(Some(&h));
+        list.append(&row);
+        checks.borrow_mut().push((cb, l.href.clone()));
+    }
+}
+
+fn confirm_open_many(shell: &Shell, urls: Vec<String>, parent: &adw::Dialog) {
+    let n = urls.len();
+    let alert = adw::AlertDialog::new(
+        Some(&format!("Open {n} tabs?")),
+        Some("This may take a moment."),
+    );
+    alert.add_response("cancel", "Cancel");
+    alert.add_response("open", "Open");
+    alert.set_response_appearance("open", adw::ResponseAppearance::Suggested);
+    alert.set_default_response(Some("cancel"));
+    let weak = shell.downgrade();
+    let parent = parent.clone();
+    alert.connect_response(None, move |_, r| {
+        if r != "open" {
+            return;
+        }
+        if let Some(s) = weak.upgrade() {
+            open_urls_staggered(&s, urls.clone());
+        }
+        parent.close();
+    });
+    alert.present(Some(shell.window()));
+}
+
+fn open_urls_staggered(shell: &Shell, urls: Vec<String>) {
+    let weak = shell.downgrade();
+    let n = urls.len();
+    glib::spawn_future_local(async move {
+        for (i, url) in urls.into_iter().enumerate() {
+            let Some(s) = weak.upgrade() else { return };
+            s.open(&url, OpenTab::default());
+            if i + 1 < n {
+                glib::timeout_future(std::time::Duration::from_millis(200)).await;
+            }
+        }
+        if let Some(s) = weak.upgrade() {
+            s.toast(&format!("Opened {n} tabs"));
+        }
+    });
+}
+
+/// Open sitemap URL for the active tab if known (from page metrics / domain stats).
+pub fn view_sitemap(shell: &Shell) {
+    let Some(id) = shell.active_id() else {
+        shell.toast("No active tab");
+        return;
+    };
+    let space = shell.browser().current_space_id().to_string();
+    let url = crate::features::asx_session_stats::sitemap_for_tab(&space, &id.0);
+    match url {
+        Some(u) => {
+            shell.open(&u, OpenTab::default());
+        }
+        None => shell.toast("No sitemap found"),
+    }
+}
+
+pub fn register(shell: &Shell) {
+    register_action(shell, "extract-links", &["<Control><Alt>l"], extract_active);
+    register_action(shell, "view-sitemap", &[], view_sitemap);
+    register_command(
+        shell,
+        Command::new(
+            "extract-links",
+            "Extract Links",
+            "link-symbolic",
+            extract_active,
+        )
+        .shortcut("Ctrl+Alt+L"),
+    );
+    register_command(
+        shell,
+        Command::new(
+            "view-sitemap",
+            "View Sitemap",
+            "view-list-symbolic",
+            view_sitemap,
+        ),
+    );
+}

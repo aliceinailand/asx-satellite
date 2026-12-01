@@ -1,0 +1,59 @@
+[package]
+name = "copper-app"
+description = "ASX Satellite — Alison Scorpion research browser (GTK4 / libadwaita / WebKitGTK)."
+# ASX Satellite face version — intentional semver, independent of Copper engine
+# crates and of Git commit counts. Baseline: changelogs/0.7.3.md; deltas after.
+version = "0.8.5"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lib]
+name = "copper_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "asx-satellite"
+path = "src/main.rs"
+
+[dependencies]
+copper-core.workspace = true
+copper-engine.workspace = true
+copper-engine-webkitgtk.workspace = true
+copper-pagejs.workspace = true
+copper-mcp.workspace = true
+copper-cloud.workspace = true
+copper-creds.workspace = true
+copper-import.workspace = true
+copper-shield.workspace = true
+copper-shell-core.workspace = true
+asx-fact.workspace = true
+# Settings › Passwords › BotPass and `copper botpass pair|status|unpair`.
+copper-botpass.workspace = true
+gtk4.workspace = true
+gdk4.workspace = true
+libadwaita.workspace = true
+glib.workspace = true
+gio.workspace = true
+webkit6.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+# RDAP / sitemap HEAD (workspace crate; rustls + json).
+reqwest.workspace = true
+# Crash-report backtrace fingerprint (dedup).
+sha2 = "0.10"
+# Only the runtime-agnostic channels (`tokio::sync`): the control API is
+# driven from the GTK main loop and called from any thread.
+tokio.workspace = true
+# Screenshot encode (PNG already from WebKit; JPG/PDF via these).
+png = "0.17"
+jpeg-encoder = "0.6"
+
+[lints]
+workspace = true

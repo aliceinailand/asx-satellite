@@ -1,0 +1,662 @@
+//! What every drawn tab shares, in the column or the row: its mark, its
+//! menu, clicking, the keyboard, and dragging.
+
+use crate::shell::GtkShell;
+use crate::shell::{Shell, TabView};
+use copper_core::TabId;
+use copper_core::settings::Glyph;
+use copper_core::settings::keys;
+use gio::prelude::*;
+use gtk4 as gtk;
+use gtk4::prelude::*;
+
+/// Symbolic icon for the group-parent **Ungroup All** menu item.
+pub fn ungroup_menu_icon_name() -> &'static str {
+    "list-remove-all-symbolic"
+}
+
+/// Symbolic icon for the in-tab group-parent badge (not the collapse chevron).
+pub fn group_parent_mark_icon_name() -> &'static str {
+    "view-list-symbolic"
+}
+
+/// CSS class on the group-parent badge widget.
+pub fn group_parent_mark_css_class() -> &'static str {
+    "group-parent-mark"
+}
+
+/// CSS classes applied to a tab root when it is the group leader.
+pub fn group_leader_root_classes() -> &'static [&'static str] {
+    &["asx-group", "group-leader"]
+}
+
+/// Build the shipped **Ungroup All** menu item with its symbolic icon.
+pub fn ungroup_all_menu_item(gid: &str) -> gio::MenuItem {
+    let item = gio::MenuItem::new(
+        Some("Ungroup All"),
+        Some(&format!("win.tab-ungroup-all::{gid}")),
+    );
+    item.set_icon(&gio::ThemedIcon::new(ungroup_menu_icon_name()));
+    item
+}
+
+/// Build **Establish Group Tab** menu item with icon.
+pub fn establish_group_menu_item(id: &TabId) -> gio::MenuItem {
+    let item = gio::MenuItem::new(
+        Some("Establish Group Tab"),
+        Some(&format!("win.tab-establish-group::{id}")),
+    );
+    item.set_icon(&gio::ThemedIcon::new("view-list-symbolic"));
+    item
+}
+
+/// Build **Remove from Group** menu item with icon.
+pub fn remove_from_group_menu_item(id: &TabId) -> gio::MenuItem {
+    let item = gio::MenuItem::new(
+        Some("Remove from Group"),
+        Some(&format!("win.tab-take-out::{id}")),
+    );
+    item.set_icon(&gio::ThemedIcon::new("remove-symbolic"));
+    item
+}
+
+/// Build **Expand/Collapse Group** menu item with icon.
+pub fn toggle_group_menu_item(gid: &str, collapsed: bool) -> gio::MenuItem {
+    let label = if collapsed {
+        "Expand Group"
+    } else {
+        "Collapse Group"
+    };
+    let icon = if collapsed {
+        "pan-end-symbolic"
+    } else {
+        "pan-down-symbolic"
+    };
+    let item = gio::MenuItem::new(
+        Some(label),
+        Some(&format!("win.tab-toggle-group::{gid}")),
+    );
+    item.set_icon(&gio::ThemedIcon::new(icon));
+    item
+}
+
+/// In-tab badge that marks a tab as the group parent (beyond the chevron).
+pub fn group_parent_mark_widget() -> gtk::Image {
+    let mark = gtk::Image::from_icon_name(group_parent_mark_icon_name());
+    mark.add_css_class(group_parent_mark_css_class());
+    mark.set_pixel_size(14);
+    mark.set_tooltip_text(Some("Group parent"));
+    mark.update_property(&[gtk::accessible::Property::Label("Group parent")]);
+    mark
+}
+
+/// Classes a tab root should carry for group role.
+pub fn group_role_classes(is_leader: bool, in_group: bool) -> Vec<&'static str> {
+    if is_leader {
+        group_leader_root_classes().to_vec()
+    } else if in_group {
+        vec!["group-child", "in-group"]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Site icons beside titles (Linux default) or letters (Settings › Tabs).
+pub fn shows_icons(shell: &Shell) -> bool {
+    let s = shell.settings();
+    s.get(keys::GLYPH).is_none() || s.glyph() == Glyph::Icons
+}
+
+/// A tab's mark: its icon, or its letter on a chip.
+pub fn mark(shell: &Shell, t: &TabView, size: i32) -> gtk::Widget {
+    if shows_icons(shell)
+        && let Some(tex) = &t.favicon
+    {
+        let p = icon_image(tex, size);
+        if t.sleeping {
+            p.set_opacity(0.7);
+        }
+        return p.upcast();
+    }
+    if t.private && t.url.is_empty() {
+        let i = gtk::Image::from_icon_name("view-conceal-symbolic");
+        i.set_pixel_size(size.min(16));
+        return i.upcast();
+    }
+    if t.incognito {
+        // Slashed-eye / don't-record glyph (distinct from private conceal).
+        let i = gtk::Image::from_icon_name("action-unavailable-symbolic");
+        i.set_pixel_size(size.min(16));
+        i.set_tooltip_text(Some("Incognito — not recorded"));
+        return i.upcast();
+    }
+    let letter = if t.pin.is_some() {
+        t.letter.clone()
+    } else {
+        t.host.clone()
+    };
+    let source = if letter.is_empty() {
+        t.label.clone()
+    } else {
+        letter
+    };
+    super::letter_chip(&source, size).upcast()
+}
+
+/// A site icon at exactly `size` pixels.
+pub fn icon_image(tex: &gtk::gdk::Texture, size: i32) -> gtk::Image {
+    let i = gtk::Image::from_paintable(Some(tex));
+    i.set_pixel_size(size);
+    i.set_halign(gtk::Align::Center);
+    i.set_valign(gtk::Align::Center);
+    i.add_css_class("favicon");
+    i
+}
+
+/// The menu for one tab.
+pub fn menu(shell: &Shell, id: &TabId) -> gio::Menu {
+    let b = shell.browser();
+    let Some(t) = b.tab(id) else {
+        return gio::Menu::new();
+    };
+    let menu = gio::Menu::new();
+    let page = gio::Menu::new();
+    page.append(Some("Reload"), Some(&format!("win.tab-reload::{id}")));
+    page.append(Some("Duplicate"), Some(&format!("win.tab-duplicate::{id}")));
+    page.append(
+        Some("Copy Address"),
+        Some(&format!("win.tab-copy-address::{id}")),
+    );
+    // Inspect Tab / View Tab Source pinned at the absolute bottom (below Close).
+    menu.append_section(None, &page);
+
+    let place = gio::Menu::new();
+    if !t.private {
+        place.append(
+            Some(if t.is_pinned() { "Unpin" } else { "Pin" }),
+            Some(&format!("win.tab-pin::{id}")),
+        );
+    }
+    if !t.is_pinned() && !t.private {
+        // Explicit, like the cross: Unsave puts it at the top of Today.
+        place.append(
+            Some(if t.saved { "Unsave" } else { "Save" }),
+            Some(&format!("win.tab-keep::{id}")),
+        );
+        let others: Vec<_> = b.spaces().filter(|s| s.id != t.space).collect();
+        if !others.is_empty() {
+            let to = gio::Menu::new();
+            for s in others {
+                to.append(
+                    Some(&s.name),
+                    Some(&format!("win.tab-to-space::{id}|{}", s.id)),
+                );
+            }
+            place.append_submenu(Some("Move to Container"), &to);
+        }
+        let peers = super::tab_rendezvous::list_peers();
+        if !peers.is_empty()
+            && super::tab_transfer::movable_url(&t.url)
+        {
+            let windows = gio::Menu::new();
+            for (bus, title) in peers {
+                windows.append(
+                    Some(&super::tab_rendezvous::menu_label(&title)),
+                    Some(&format!("win.tab-to-window::{id}|{bus}")),
+                );
+            }
+            place.append_submenu(Some("Move to window…"), &windows);
+        }
+    }
+    // Folders / 1-level groups on `Tab.group` (leader = first member in row).
+    let groups = copper_shell_core::agents::groups::all(shell);
+    let is_leader = t.group.as_deref().is_some_and(|gid| {
+        b.row(&t.space)
+            .iter()
+            .find(|x| x.group.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(gid)))
+            .is_some_and(|first| first.id == *id)
+    });
+    if t.group.is_none() && !t.is_pinned() && !t.private {
+        place.append_item(&establish_group_menu_item(&id));
+        if !groups.is_empty() {
+            let add = gio::Menu::new();
+            for g in &groups {
+                add.append(
+                    Some(&g.name),
+                    Some(&format!("win.tab-add-to-group::{id}|{}", g.id)),
+                );
+            }
+            place.append_submenu(Some("Add to Group"), &add);
+        }
+    }
+    if let Some(gid) = t.group.as_deref() {
+        if is_leader {
+            // Group Parent
+            let collapsed = groups
+                .iter()
+                .find(|g| g.id.eq_ignore_ascii_case(gid))
+                .is_some_and(|g| g.collapsed);
+            place.append_item(&toggle_group_menu_item(gid, collapsed));
+            place.append_item(&ungroup_all_menu_item(gid));
+        } else {
+            // Group Child
+            place.append_item(&remove_from_group_menu_item(&id));
+            let others: Vec<_> = groups
+                .iter()
+                .filter(|g| !g.id.eq_ignore_ascii_case(gid))
+                .collect();
+            if !others.is_empty() {
+                let mv = gio::Menu::new();
+                for g in others {
+                    mv.append(
+                        Some(&g.name),
+                        Some(&format!("win.tab-add-to-group::{id}|{}", g.id)),
+                    );
+                }
+                place.append_submenu(Some("Move to Group"), &mv);
+            }
+        }
+    }
+    menu.append_section(None, &place);
+
+    if crate::features::asx_safety::incognito_menu_enabled(shell) {
+        let container_locked = shell.browser().space_incognito_of(&t.id);
+        if container_locked || !t.private {
+            let quiet = gio::Menu::new();
+            let label = if container_locked {
+                "Incognito Container ✓ (Private)"
+            } else if t.incognito {
+                "Incognito ✓"
+            } else {
+                "Incognito"
+            };
+            // Action refuses when container-locked / private.
+            quiet.append(Some(label), Some(&format!("win.tab-incognito::{id}")));
+            menu.append_section(None, &quiet);
+        }
+    }
+
+    // Container save/open live on the workspace icon strip — not per-tab.
+    // Tabs live inside a container; named saves are whole-container snapshots.
+    let tools = gio::Menu::new();
+    if crate::features::asx_safety::feature_on(shell, keys::FEATURE_DARK_READER) {
+        let dark_label =
+            crate::features::asx_dark_reader::menu_label_for_tab(shell, &t.id);
+        tools.append(
+            Some(dark_label),
+            Some(&format!("win.tab-dark::{id}")),
+        );
+    }
+    if crate::features::asx_screenshot::screenshot_enabled(shell) {
+        tools.append(
+            Some("Screenshot"),
+            Some(&format!("win.tab-screenshot::{id}")),
+        );
+    }
+    if crate::features::asx_safety::feature_on(shell, keys::FEATURE_EXPORT_AS) {
+        let export = gio::Menu::new();
+        export.append(Some("HTML"), Some("win.export-html"));
+        export.append(Some("MHTML"), Some("win.export-mhtml"));
+        export.append(Some("PDF"), Some("win.export-pdf"));
+        export.append(Some("MD"), Some("win.export-md"));
+        export.append(Some("TXT"), Some("win.export-txt"));
+        tools.append_submenu(Some("Download Tab"), &export);
+    }
+    if crate::features::asx_safety::feature_on(shell, keys::FEATURE_NOTES) {
+        tools.append(Some("Notes"), Some(&format!("win.tab-note::{id}")));
+    }
+    if crate::features::asx_safety::feature_on(shell, keys::FEATURE_STAR_SYSTEM) {
+        let star_label = crate::features::asx_star_system::tab_menu_label(shell, &t.id);
+        tools.append(
+            Some(star_label),
+            Some(&format!("win.tab-toggle-star::{id}")),
+        );
+        tools.append(
+            Some("Read Starred Article"),
+            Some(&format!("win.tab-star-read::{id}")),
+        );
+    }
+    crate::features::asx_summarize::append_tab_menu(shell, &tools, &id.0);
+    if crate::features::asx_safety::feature_on(shell, keys::FEATURE_PER_SITE_DATA) {
+        tools.append(
+            Some("Reset activity for this site"),
+            Some(&format!("win.tab-reset-activity::{id}")),
+        );
+    }
+    if tools.n_items() > 0 {
+        menu.append_section(None, &tools);
+    }
+
+    let close = gio::Menu::new();
+    close.append(
+        Some("Close Other Tabs"),
+        Some(&format!("win.tab-close-others::{id}")),
+    );
+    close.append(Some("Close Tab"), Some(&format!("win.tab-close::{id}")));
+    menu.append_section(None, &close);
+
+    // Bottom pair: Inspect Tab, then View Tab Source (matches page menu order).
+    let inspect = gio::Menu::new();
+    inspect.append(Some("Inspect Tab"), Some(&format!("win.tab-inspect::{id}")));
+    if crate::features::asx_safety::feature_on(shell, keys::FEATURE_VIEW_SOURCE) {
+        inspect.append(
+            Some("View Tab Source"),
+            Some(&format!("win.tab-view-source::{id}")),
+        );
+    }
+    menu.append_section(None, &inspect);
+    menu
+}
+
+/// Pop the tab's menu up on `widget` at (`x`, `y`).
+pub fn popup_menu(shell: &Shell, id: &TabId, widget: &gtk::Widget, at: Option<(f64, f64)>) {
+    let menu = menu(shell, id);
+    if menu.n_items() == 0 {
+        return; // Don't show empty menu
+    }
+    
+    let pop = gtk::PopoverMenu::from_model(Some(&menu));
+    pop.set_parent(widget);
+    pop.set_has_arrow(false);
+    pop.set_halign(gtk::Align::Start);
+    
+    if let Some((x, y)) = at {
+        pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    }
+    
+    let pop_clone = pop.clone();
+    pop.connect_closed(move |_| {
+        let p = pop_clone.clone();
+        glib::idle_add_local_once(move || {
+            if p.parent().is_some() {
+                p.unparent();
+            }
+        });
+    });
+    
+    pop.popup();
+}
+
+/// Click to select, middle-click to close, right-click for the menu,
+/// Return / Space / Delete / Menu from the keyboard.
+pub fn wire_activation(shell: &Shell, widget: &gtk::Widget, id: &TabId) {
+    let click = gtk::GestureClick::new();
+    click.set_button(0); // Any button
+    
+    let weak = shell.downgrade();
+    let tab = id.clone();
+    click.connect_released(move |g, n, x, y| {
+        let Some(s) = weak.upgrade() else { return };
+        let button = g.current_button();
+        
+        // Only process single clicks
+        if n != 1 {
+            return;
+        }
+        
+        match button {
+            1 => {
+                // Left click: select tab
+                s.select(&tab);
+                if let Some(p) = s.active_page() {
+                    crate::palette::p_focus(&p);
+                }
+            }
+            2 => {
+                // Middle click: close tab
+                s.close(&tab);
+            }
+            3 => {
+                // Right click: show context menu
+                if let Some(w) = g.widget() {
+                    popup_menu(&s, &tab, &w, Some((x, y)));
+                }
+            }
+            _ => {}
+        }
+    });
+    widget.add_controller(click);
+
+    let keys = gtk::EventControllerKey::new();
+    let weak = shell.downgrade();
+    let tab = id.clone();
+    let w = widget.downgrade();
+    keys.connect_key_pressed(move |_, key, _, state| {
+        let Some(s) = weak.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        use gtk::gdk::Key;
+        match key {
+            Key::Return | Key::KP_Enter | Key::space => {
+                s.select(&tab);
+                glib::Propagation::Stop
+            }
+            Key::Delete | Key::BackSpace => {
+                s.close(&tab);
+                glib::Propagation::Stop
+            }
+            Key::Menu => {
+                if let Some(w) = w.upgrade() {
+                    popup_menu(&s, &tab, &w, None);
+                }
+                glib::Propagation::Stop
+            }
+            Key::F10 if state.contains(gtk::gdk::ModifierType::SHIFT_MASK) => {
+                if let Some(w) = w.upgrade() {
+                    popup_menu(&s, &tab, &w, None);
+                }
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+    widget.add_controller(keys);
+}
+
+/// Where along an axis a drop lands: the far half means "after".
+pub fn after_half(pos: f64, extent: i32) -> bool {
+    pos > extent as f64 / 2.0
+}
+
+/// Make `widget` a drag source for tab `id`. The column hears when a drag
+/// starts and ends (to open the Saved slot while Saved is empty).
+/// Payload is `asx-tab-v1:` JSON when the URL is movable (cross-window);
+/// otherwise the bare TabId (same-window only).
+pub fn wire_drag_source(shell: &Shell, widget: &gtk::Widget, id: &TabId) {
+    let drag = gtk::DragSource::new();
+    drag.set_actions(gtk::gdk::DragAction::MOVE);
+    let tab = id.clone();
+    let weak = shell.downgrade();
+    let payload = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let payload_prep = payload.clone();
+    drag.connect_prepare(move |_, _, _| {
+        let Some(s) = weak.upgrade() else {
+            return Some(gtk::gdk::ContentProvider::for_value(&tab.0.to_value()));
+        };
+        let (url, title) = s
+            .browser()
+            .tab(&tab)
+            .map(|t| (t.url.clone(), t.title.clone()))
+            .unwrap_or_default();
+        let text = super::tab_transfer::encode(
+            &tab,
+            &url,
+            &title,
+            std::process::id(),
+        )
+        .unwrap_or_else(|| tab.0.clone());
+        *payload_prep.borrow_mut() = text.clone();
+        Some(gtk::gdk::ContentProvider::for_value(&text.to_value()))
+    });
+    let w = widget.downgrade();
+    let weak = shell.downgrade();
+    let tab = id.clone();
+    drag.connect_drag_begin(move |src, _| {
+        if let Some(w) = w.upgrade() {
+            let icon = gtk::WidgetPaintable::new(Some(&w));
+            src.set_icon(Some(&icon), 12, 12);
+        }
+        if let Some(s) = weak.upgrade() {
+            s.ui().column.drag_began(&tab);
+        }
+    });
+    let weak = shell.downgrade();
+    let tab = id.clone();
+    let payload_end = payload;
+    drag.connect_drag_end(move |_, _, delete| {
+        if let Some(s) = weak.upgrade() {
+            s.ui().column.drag_ended();
+            // Foreign window accepted MOVE — close locally. Same-window
+            // reorder must not close: payload pid matches this process.
+            if delete {
+                let foreign = super::tab_transfer::decode(&payload_end.borrow())
+                    .is_some_and(|t| t.pid != std::process::id());
+                if foreign && s.browser().tab(&tab).is_some() {
+                    s.close_force(&tab);
+                }
+            }
+        }
+    });
+    widget.add_controller(drag);
+}
+
+/// Make `widget` a drag source for tab `id`, and a drop target that
+/// reorders onto it (`vertical`: before/after by y, else by x) — the
+/// favourites and the row of tabs on top. (The column's rows drop through
+/// the column's own target, which shows where they will land.)
+pub fn wire_drag(shell: &Shell, widget: &gtk::Widget, id: &TabId, vertical: bool) {
+    wire_drag_source(shell, widget, id);
+
+    let drop = gtk::DropTarget::new(glib::types::Type::STRING, gtk::gdk::DragAction::MOVE);
+    let w = widget.downgrade();
+    drop.connect_motion(move |_, x, y| {
+        if let Some(w) = w.upgrade() {
+            let after = if vertical {
+                after_half(y, w.height())
+            } else {
+                after_half(x, w.width())
+            };
+            w.remove_css_class(if after { "drop-before" } else { "drop-after" });
+            w.add_css_class(if after { "drop-after" } else { "drop-before" });
+        }
+        gtk::gdk::DragAction::MOVE
+    });
+    let w = widget.downgrade();
+    drop.connect_leave(move |_| {
+        if let Some(w) = w.upgrade() {
+            w.remove_css_class("drop-before");
+            w.remove_css_class("drop-after");
+        }
+    });
+    let weak = shell.downgrade();
+    let target = id.clone();
+    let w = widget.downgrade();
+    drop.connect_drop(move |_, value, x, y| {
+        let (Some(s), Ok(payload)) = (weak.upgrade(), value.get::<String>()) else {
+            return false;
+        };
+        let Some(w) = w.upgrade() else { return false };
+        w.remove_css_class("drop-before");
+        w.remove_css_class("drop-after");
+        let after = if vertical {
+            after_half(y, w.height())
+        } else {
+            after_half(x, w.width())
+        };
+        let local = |id: &TabId| s.browser().tab(id).is_some();
+        match super::tab_transfer::resolve_drop(&payload, local) {
+            super::tab_transfer::DropKind::Ignore => false,
+            super::tab_transfer::DropKind::Import { url, title } => {
+                let target = target.clone();
+                glib::idle_add_local_once(move || {
+                    s.open(
+                        &url,
+                        crate::shell::OpenTab {
+                            title,
+                            foreground: true,
+                            after: Some(target),
+                            ..Default::default()
+                        },
+                    );
+                });
+                true
+            }
+            super::tab_transfer::DropKind::Reorder(dragged) => {
+                let target = target.clone();
+                glib::idle_add_local_once(move || s.drop_tab(&dragged, &target, after));
+                true
+            }
+        }
+    });
+    widget.add_controller(drop);
+}
+
+/// A widget as a focusable, named button for assistive technology.
+pub fn focusable_button(orientation: gtk::Orientation, spacing: i32) -> gtk::Box {
+    let b: gtk::Box = glib::Object::builder()
+        .property("orientation", orientation)
+        .property("spacing", spacing)
+        .property("accessible-role", gtk::AccessibleRole::Button)
+        .build();
+    b.set_focusable(true);
+    b.set_cursor_from_name(Some("default"));
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halves() {
+        assert!(!super::after_half(10.0, 34));
+        assert!(super::after_half(20.0, 34));
+    }
+
+    #[test]
+    fn ungroup_menu_item_sets_symbolic_icon() {
+        let item = ungroup_all_menu_item("GROUP-ID");
+        let action = item
+            .attribute_value("action", None)
+            .and_then(|v| v.get::<String>())
+            .expect("action");
+        assert_eq!(action, "win.tab-ungroup-all");
+        let target = item
+            .attribute_value("target", None)
+            .and_then(|v| v.get::<String>())
+            .expect("target");
+        assert_eq!(target, "GROUP-ID");
+        let icon = item.attribute_value("icon", None).expect("icon attribute");
+        let themed = gio::Icon::deserialize(&icon).expect("deserialize icon");
+        let name = themed
+            .downcast_ref::<gio::ThemedIcon>()
+            .map(|t| t.names())
+            .and_then(|n| n.into_iter().next())
+            .expect("themed name");
+        assert_eq!(name.as_str(), ungroup_menu_icon_name());
+        assert_eq!(ungroup_menu_icon_name(), "list-remove-all-symbolic");
+    }
+
+    #[test]
+    fn group_role_classes_leader_only_gets_parent_chrome() {
+        let leader = group_role_classes(true, true);
+        assert!(leader.contains(&"group-leader"));
+        assert!(leader.contains(&"asx-group"));
+        assert!(!leader.contains(&"group-child"));
+
+        let child = group_role_classes(false, true);
+        assert!(child.contains(&"group-child") || child.contains(&"in-group"));
+        assert!(!child.contains(&"group-leader"));
+
+        let plain = group_role_classes(false, false);
+        assert!(plain.is_empty());
+    }
+
+    #[test]
+    fn group_parent_mark_is_not_the_collapse_chevron() {
+        assert_ne!(group_parent_mark_icon_name(), "pan-down-symbolic");
+        assert_ne!(group_parent_mark_icon_name(), "pan-end-symbolic");
+        assert_eq!(group_parent_mark_css_class(), "group-parent-mark");
+        assert_eq!(group_parent_mark_icon_name(), "view-list-symbolic");
+    }
+}

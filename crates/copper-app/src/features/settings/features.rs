@@ -1,0 +1,117 @@
+//! Settings → Features panel (Phase 1 infrastructure).
+
+use super::{group, switch};
+use crate::features::asx_safety;
+use crate::shell::Shell;
+use copper_core::settings::keys;
+use gtk4 as gtk;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+
+pub fn page(shell: &Shell) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::new();
+    page.set_title("Features");
+    page.set_icon_name(Some("application-x-addon-symbolic"));
+
+    let mut current_group: Option<&str> = None;
+    let mut pref_group: Option<adw::PreferencesGroup> = None;
+
+    for (key, default, group_name, desc) in asx_safety::features::ALL {
+        if current_group != Some(*group_name) {
+            if let Some(g) = pref_group.take() {
+                page.add(&g);
+            }
+            let g = group(Some(group_name));
+            current_group = Some(group_name);
+            pref_group = Some(g);
+        }
+        let on = asx_safety::feature_on(shell, key);
+        let title = short_title(key);
+        let row = switch(shell, title, desc, on, {
+            let key = (*key).to_string();
+            move |s, on| {
+                asx_safety::set_feature(s, &key, on);
+                if key == keys::FEATURE_AUTO_SAVE && on {
+                    asx_safety::snapshot_now(s);
+                }
+                // Keep default around so the closure type-checks if unused.
+                let _ = default;
+            }
+        });
+        if let Some(g) = pref_group.as_ref() {
+            g.add(&row);
+        }
+    }
+    if let Some(g) = pref_group.take() {
+        page.add(&g);
+    }
+
+    // Auto-save interval.
+    let interval = group(Some("Crash Recovery"));
+    let row = adw::ComboRow::new();
+    row.set_title("Auto-save interval");
+    row.set_subtitle("How often open tabs are written for crash recovery");
+    let model = gtk::StringList::new(&["15 seconds", "30 seconds", "1 minute", "5 minutes"]);
+    row.set_model(Some(&model));
+    let secs = shell
+        .settings()
+        .number(keys::AUTO_SAVE_INTERVAL)
+        .unwrap_or(30.0) as u64;
+    let idx = match secs {
+        15 => 0,
+        60 => 2,
+        300 => 3,
+        _ => 1,
+    };
+    row.set_selected(idx);
+    let weak = shell.downgrade();
+    row.connect_selected_notify(move |r| {
+        let Some(s) = weak.upgrade() else { return };
+        let v = match r.selected() {
+            0 => 15.0,
+            2 => 60.0,
+            3 => 300.0,
+            _ => 30.0,
+        };
+        s.update_settings(|set| set.set(keys::AUTO_SAVE_INTERVAL, v));
+    });
+    interval.add(&row);
+    page.add(&interval);
+
+    page
+}
+
+fn short_title(key: &str) -> &str {
+    match key {
+        keys::FEATURE_SESSIONS => "Saved Containers",
+        keys::FEATURE_AUTO_SAVE => "Crash Recovery",
+        keys::FEATURE_INCOGNITO => "Incognito",
+        keys::FEATURE_VIEW_SOURCE => "View Source",
+        keys::FEATURE_NOTES => "Notes (Tab + Container)",
+        keys::FEATURE_READING_LIST => "Reading List (merged into Star System)",
+        keys::FEATURE_STAR_SYSTEM => "Star System",
+        keys::FEATURE_SEARCH_ALL_TABS => "Search All Tabs",
+        keys::FEATURE_FIND_IN_CONTAINER => "Find in Container",
+        keys::FEATURE_EXPORT_AS => "Download Tab",
+        keys::FEATURE_PAGE_TOOLS => "Page Tools",
+        keys::FEATURE_HIBERNATION => "Startup Hibernation",
+        keys::FEATURE_CLEAR_URLS => "Clear Tracking URLs",
+        keys::FEATURE_FULL_PAGE_SHOT => "Screenshot",
+        keys::FEATURE_SPECULATIVE_WARMUP => "Speculative Warm-Up",
+        keys::FEATURE_DARK_READER => "Dark Reader",
+        keys::FEATURE_NEWTAB => "New Tab Page",
+        keys::FEATURE_VIMIUM => "Vimium Keys",
+        keys::FEATURE_WARP => "VPN (WARP / Proton / GuardWire)",
+        keys::FEATURE_PROPERTIES => "Website Properties",
+        keys::FEATURE_STATS => "Local Session Stats",
+        keys::FEATURE_SUMMARIZE => "Summarize",
+        keys::FEATURE_DEEP_THOUGHT => "Deep Thought Brief",
+        keys::FEATURE_REASON => "Reason",
+        keys::FEATURE_REASON_LLM => "Reason LLM",
+        keys::FEATURE_ACTIVITY_LOG => "Activity Log",
+        keys::FEATURE_ALERTS => "Alerts",
+        keys::FEATURE_BLOCKS => "Blocks",
+        keys::FEATURE_PER_SITE_DATA => "Per-Site Data",
+        _ => key,
+    }
+}
