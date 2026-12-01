@@ -20,6 +20,7 @@ pub mod asx_reason;
 pub mod asx_voice;
 pub mod asx_newtab;
 pub mod asx_notes;
+pub mod asx_notifications;
 pub mod asx_reading_list;
 pub mod asx_star_system;
 pub mod asx_safety;
@@ -77,6 +78,7 @@ pub fn register(shell: &Shell) {
     asx_find::register(shell);
     asx_screenshot::register(shell);
     asx_notes::register(shell);
+    asx_notifications::register(shell);
     asx_reading_list::register(shell);
     asx_star_system::register(shell);
     asx_activity::register(shell);

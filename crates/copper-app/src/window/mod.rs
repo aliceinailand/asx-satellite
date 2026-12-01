@@ -482,16 +482,11 @@ impl Ui {
         self.stage.find.text()
     }
 
-    /// One quiet line at the foot of the window, for as long as it takes
-    /// to read (1.7–6 s, [`copper_shell_core::view::toast_time`]).
+    /// Quiet status line → Notifications side panel (no AdwToast popup).
+    /// Action toasts (Undo / Open file) still use [`Self::cleared_toast`] and
+    /// platform download toasts on the overlay.
     pub fn toast(&self, text: &str) {
-        let t = adw::Toast::new(text);
-        // adw counts whole seconds (and starts them when a queued toast shows).
-        let secs = copper_shell_core::view::toast_time(text)
-            .as_secs_f64()
-            .round();
-        t.set_timeout(secs as u32);
-        self.toasts.add_toast(t);
+        crate::features::asx_notifications::push(text);
     }
 
     /// "Cleared N tabs · Undo", for as long as Undo is offered

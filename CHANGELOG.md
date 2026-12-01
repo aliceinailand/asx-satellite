@@ -5,6 +5,14 @@ release dates.
 
 ## Unreleased
 
+## ASX Satellite face 0.8.14 — 2026-12-01
+
+### Changed
+
+- **Quiet toasts → Notifications panel.** Plain status lines no longer
+  popup as AdwToast; they accumulate in a Construct-style side panel
+  (Ctrl+Shift+N / menu Notifications). Undo/Open action toasts stay.
+
 ## ASX Satellite face 0.8.13 — 2026-12-01
 
 ### Changed
