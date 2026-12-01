@@ -1,8 +1,8 @@
 //! Page context menu: **Define** and **Search** when text is selected.
 //!
 //! Define → Free Dictionary API (network) with `webster` offline fallback.
-//! Search → structured [`SearchPack`] (hits → FactSheet / Deep Thought / Reason);
-//! Settings engine used for browse-target metadata (and fallback SERP tab).
+//! Search → new tab on Settings default engine **and** structured [`SearchPack`]
+//! (hits → FactSheet / Deep Thought / Reason).
 
 use crate::features::asx_search_pack;
 use crate::shell::{GtkShell, Shell};

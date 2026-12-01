@@ -1,10 +1,11 @@
-# 2026-12-01 — Search pack into FactSheet + Deep Thought (0.8.16)
+# 2026-12-01 — Search pack into FactSheet + Deep Thought (0.8.16 / 0.8.17)
 
 Alice: selection Search should pull results **and put into a model** → Both (structured hits + Deep Thought / reason).
 
 ## Behavior
 1. Right-click selection → **Search “…”**
-2. `asx_search_pack::run_query` POSTs DuckDuckGo HTML, parses `result__a` / `result__snippet` (max 10).
+2. Opens a **new tab** on Settings default engine with the query.
+3. `asx_search_pack::run_query` also POSTs DuckDuckGo HTML, parses `result__a` / `result__snippet` (max 10).
 3. `SearchPack` saved; panel shows markdown hit list.
 4. Panel foot **Deep Thought** → `compose_from_inputs` (hits as `ResearchInput` with snippet notes).
 5. Reason pending prefill = `{ web_search, fact_sheet_seed }` → Run builds Speculation FactSheet with SourceRefs; missing `primary_source_verification`.

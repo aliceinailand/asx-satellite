@@ -1,13 +1,11 @@
-//! Selection **Search** → structured hit pack → FactSheet + Deep Thought + Reason.
+//! Selection **Search** → new tab on Settings default engine **and** a structured
+//! hit pack → FactSheet + Deep Thought + Reason.
 //!
-//! Pulls organic results (DuckDuckGo HTML provider — no API key) into a typed
-//! [`SearchPack`], shows a side panel, and can feed:
+//! Primary UX: open a SERP tab with the selected text via `search_template`.
+//! Then pull organic results (DuckDuckGo HTML provider — no API key) into a typed
+//! [`SearchPack`], show a side panel, and feed:
 //! - Deep Thought Brief (hits as evidence)
 //! - Reason (JSON context → Speculation FactSheet with SourceRefs)
-//!
-//! Settings search engine is recorded on the pack and used for “Open in engine”
-//! (browse the same query on Brave/Google/…). Structured pull uses DDG HTML
-//! until a Brave Search API key is configured.
 
 use crate::actions::{Command, register_command};
 use crate::addons;
@@ -413,7 +411,9 @@ pub fn register(shell: &Shell) {
     );
 }
 
-/// Run selection Search: fetch pack → persist → panel → model hooks.
+/// Run selection Search:
+/// 1. Open a **new tab** on the Settings default search engine with the query.
+/// 2. Fetch a structured SearchPack in the background → panel / FactSheet / Deep Thought.
 pub fn run_query(shell: &Shell, query: &str) {
     let engine = shell.settings().search_engine();
     let engine_id = engine.id.to_string();
@@ -423,7 +423,21 @@ pub fn run_query(shell: &Shell, query: &str) {
         shell.toast("Select a word or phrase to search.");
         return;
     }
-    shell.toast(&format!("Searching “{}”…", truncate(&q, 40)));
+
+    // Primary UX: new tab with selected text on the default engine.
+    let template = shell.settings().search_template();
+    if let Some(url) = address::url_for_template(&template, &q) {
+        addons::view::open_tab(shell, url.as_str());
+    } else {
+        shell.toast("Could not build a search URL.");
+        return;
+    }
+
+    shell.toast(&format!(
+        "Searching “{}” with {}…",
+        truncate(&q, 40),
+        engine_name
+    ));
     let weak = shell.downgrade();
     glib::spawn_future_local(async move {
         let result = fetch_pack(&q, &engine_id, &engine_name).await;
@@ -443,12 +457,8 @@ pub fn run_query(shell: &Shell, query: &str) {
                 ));
             }
             Err(e) => {
-                s.toast(&e);
-                // Fall back: open Settings engine SERP tab so the user still gets results.
-                let template = s.settings().search_template();
-                if let Some(url) = address::url_for_template(&template, &q) {
-                    addons::view::open_tab(&s, url.as_str());
-                }
+                // Tab already open; pack is additive — toast the fetch miss only.
+                s.toast(&format!("Search pack skipped: {e}"));
             }
         }
     });
