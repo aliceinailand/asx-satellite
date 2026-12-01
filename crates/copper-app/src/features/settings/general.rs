@@ -82,6 +82,28 @@ pub fn page(shell: &Shell) -> adw::PreferencesPage {
             apply_spell_checking(s);
         },
     ));
+    let voices = crate::features::asx_tts::voice_options();
+    let voice_labels: Vec<String> = voices.iter().map(|v| v.label.clone()).collect();
+    let voice_ids: Vec<String> = voices.iter().map(|v| v.id.clone()).collect();
+    let current_voice = crate::features::asx_tts::selected_voice_id(shell);
+    let voice_at = voice_ids
+        .iter()
+        .position(|id| id == &current_voice)
+        .unwrap_or(0);
+    let label_refs: Vec<&str> = voice_labels.iter().map(|s| s.as_str()).collect();
+    let ids_for_cb = voice_ids.clone();
+    here.add(&combo(
+        shell,
+        "Read to Me voice",
+        "Piper neural voices. Default is Cori (British English, female). Choosing an uninstalled voice downloads it (~60 MB).",
+        &label_refs,
+        voice_at,
+        move |s, i| {
+            if let Some(id) = ids_for_cb.get(i) {
+                crate::features::asx_tts::set_voice(s, id);
+            }
+        },
+    ));
     let tts_resume = shell.settings().bool_or(keys::TTS_RESUME_AFTER_PAUSE, true);
     here.add(&switch(
         shell,

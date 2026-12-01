@@ -73,6 +73,8 @@ pub mod keys {
     pub const SPELL_DICT_TOAST_SHOWN: &str = "spell_check.dict_toast_shown";
     /// Read to Me: after pause, resume from the pause point (true) or restart from the selection start (false).
     pub const TTS_RESUME_AFTER_PAUSE: &str = "tts.resume_after_pause";
+    /// Piper voice id (onnx stem), e.g. `en_GB-cori-medium`. Default British female.
+    pub const TTS_PIPER_VOICE: &str = "tts.piper_voice";
     /// When true, only one Alison Scorpion Satellite process; a second launch
     /// focuses the existing window (GApplication unique). Default false.
     pub const SINGLE_INSTANCE: &str = "app.single_instance";

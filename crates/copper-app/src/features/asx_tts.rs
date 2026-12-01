@@ -3,7 +3,8 @@
 //! Backends (first found wins): `piper` (neural, natural) → `espeak-ng` →
 //! `spd-say`. One speaker icon: left-click toggles play/pause/resume;
 //! right-click stops and clears position. Requires a page text selection
-//! (modal if none). Settings › General › "Resume after pause" (default ON).
+//! (modal if none). Settings › General › voice picker + "Resume after pause".
+//! Default Piper voice: British female `en_GB-cori-medium`.
 
 use crate::actions::{Command, register_action, register_command};
 use crate::shell::{GtkShell, Shell};
@@ -24,6 +25,107 @@ use std::time::{Duration, Instant};
 const MAX_CHARS: usize = 5_000;
 /// Approx speaking rate for pause offset estimate when chunking is mid-flight.
 const CHARS_PER_SEC: f64 = 14.0;
+
+/// Default Piper voice: female British English (Cori, medium).
+pub const DEFAULT_PIPER_VOICE: &str = "en_GB-cori-medium";
+
+const HF_VOICE_BASE: &str =
+    "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0";
+
+/// Curated English Piper voices offered in Settings (id = onnx stem).
+/// `hf` is the path under the HF repo without `.onnx`.
+const CATALOG: &[CatalogVoice] = &[
+    CatalogVoice {
+        id: "en_GB-cori-medium",
+        hf: "en/en_GB/cori/medium/en_GB-cori-medium",
+        label: "Cori · British · medium · female (default)",
+    },
+    CatalogVoice {
+        id: "en_GB-cori-high",
+        hf: "en/en_GB/cori/high/en_GB-cori-high",
+        label: "Cori · British · high · female",
+    },
+    CatalogVoice {
+        id: "en_GB-jenny_dioco-medium",
+        hf: "en/en_GB/jenny_dioco/medium/en_GB-jenny_dioco-medium",
+        label: "Jenny · British · medium · female",
+    },
+    CatalogVoice {
+        id: "en_GB-alba-medium",
+        hf: "en/en_GB/alba/medium/en_GB-alba-medium",
+        label: "Alba · British · medium · female",
+    },
+    CatalogVoice {
+        id: "en_GB-southern_english_female-low",
+        hf: "en/en_GB/southern_english_female/low/en_GB-southern_english_female-low",
+        label: "Southern English · British · low · female",
+    },
+    CatalogVoice {
+        id: "en_GB-semaine-medium",
+        hf: "en/en_GB/semaine/medium/en_GB-semaine-medium",
+        label: "Semaine · British · medium",
+    },
+    CatalogVoice {
+        id: "en_GB-aru-medium",
+        hf: "en/en_GB/aru/medium/en_GB-aru-medium",
+        label: "Aru · British · medium",
+    },
+    CatalogVoice {
+        id: "en_GB-alan-medium",
+        hf: "en/en_GB/alan/medium/en_GB-alan-medium",
+        label: "Alan · British · medium · male",
+    },
+    CatalogVoice {
+        id: "en_GB-northern_english_male-medium",
+        hf: "en/en_GB/northern_english_male/medium/en_GB-northern_english_male-medium",
+        label: "Northern English · British · medium · male",
+    },
+    CatalogVoice {
+        id: "en_US-amy-medium",
+        hf: "en/en_US/amy/medium/en_US-amy-medium",
+        label: "Amy · American · medium · female",
+    },
+    CatalogVoice {
+        id: "en_US-kathleen-low",
+        hf: "en/en_US/kathleen/low/en_US-kathleen-low",
+        label: "Kathleen · American · low · female",
+    },
+    CatalogVoice {
+        id: "en_US-kristin-medium",
+        hf: "en/en_US/kristin/medium/en_US-kristin-medium",
+        label: "Kristin · American · medium · female",
+    },
+    CatalogVoice {
+        id: "en_US-lessac-medium",
+        hf: "en/en_US/lessac/medium/en_US-lessac-medium",
+        label: "Lessac · American · medium · male",
+    },
+    CatalogVoice {
+        id: "en_US-ryan-medium",
+        hf: "en/en_US/ryan/medium/en_US-ryan-medium",
+        label: "Ryan · American · medium · male",
+    },
+    CatalogVoice {
+        id: "en_US-joe-medium",
+        hf: "en/en_US/joe/medium/en_US-joe-medium",
+        label: "Joe · American · medium · male",
+    },
+];
+
+#[derive(Clone, Copy)]
+struct CatalogVoice {
+    id: &'static str,
+    hf: &'static str,
+    label: &'static str,
+}
+
+/// One voice row for Settings (installed and/or catalogued).
+#[derive(Clone, Debug)]
+pub struct VoiceOption {
+    pub id: String,
+    pub label: String,
+    pub installed: bool,
+}
 
 const SELECTION_JS: &str = r#"(function(){
   var sel = window.getSelection();
@@ -123,24 +225,197 @@ fn piper_tts() -> Option<PathBuf> {
     None
 }
 
-fn piper_model() -> Option<PathBuf> {
+fn voices_dir() -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let p = home.join(".local/share/piper/voices");
+        if p.is_dir() || std::fs::create_dir_all(&p).is_ok() {
+            return p;
+        }
+    }
+    PathBuf::from("/usr/share/piper/voices")
+}
+
+fn voice_onnx_path(id: &str) -> PathBuf {
+    voices_dir().join(format!("{id}.onnx"))
+}
+
+fn voice_is_installed(id: &str) -> bool {
+    voice_onnx_path(id).is_file()
+}
+
+/// Settings / env voice id (onnx stem). Falls back to British female default.
+pub fn selected_voice_id(shell: &Shell) -> String {
+    if let Ok(p) = std::env::var("ASX_PIPER_MODEL") {
+        let pb = PathBuf::from(&p);
+        if pb.is_file() {
+            if let Some(stem) = pb.file_stem().and_then(|s| s.to_str()) {
+                return stem.to_string();
+            }
+        }
+    }
+    shell
+        .settings()
+        .string(keys::TTS_PIPER_VOICE)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_PIPER_VOICE)
+        .to_string()
+}
+
+/// All voices for the Settings combo: curated catalog + any extra installed onnx.
+pub fn voice_options() -> Vec<VoiceOption> {
+    let mut out: Vec<VoiceOption> = CATALOG
+        .iter()
+        .map(|c| VoiceOption {
+            id: c.id.to_string(),
+            label: {
+                let installed = voice_is_installed(c.id);
+                if installed {
+                    c.label.to_string()
+                } else {
+                    format!("{} · not installed", c.label)
+                }
+            },
+            installed: voice_is_installed(c.id),
+        })
+        .collect();
+    // Extra onnx files on disk that are not in the catalog.
+    if let Ok(rd) = std::fs::read_dir(voices_dir()) {
+        for ent in rd.flatten() {
+            let path = ent.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("onnx") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if CATALOG.iter().any(|c| c.id == stem) {
+                continue;
+            }
+            out.push(VoiceOption {
+                id: stem.to_string(),
+                label: format!("{stem} · installed"),
+                installed: true,
+            });
+        }
+    }
+    out
+}
+
+/// Resolve the onnx path for a voice id (or ASX_PIPER_MODEL override).
+fn piper_model_for(voice_id: &str) -> Option<PathBuf> {
     if let Ok(p) = std::env::var("ASX_PIPER_MODEL") {
         let pb = PathBuf::from(p);
         if pb.is_file() {
             return Some(pb);
         }
     }
+    let path = voice_onnx_path(voice_id);
+    if path.is_file() {
+        return Some(path);
+    }
+    // Fallbacks if the chosen voice is missing.
+    for id in [DEFAULT_PIPER_VOICE, "en_US-lessac-medium", "en_US-amy-medium"] {
+        let p = voice_onnx_path(id);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let candidates = [
-        home.join(".local/share/piper/voices/en_US-lessac-medium.onnx"),
+    let legacy = [
         home.join(".local/share/asx-satellite/piper/en_US-lessac-medium.onnx"),
         PathBuf::from("/usr/share/piper/voices/en_US-lessac-medium.onnx"),
     ];
-    candidates.into_iter().find(|p| p.is_file())
+    legacy.into_iter().find(|p| p.is_file())
+}
+
+fn any_piper_model() -> bool {
+    piper_model_for(DEFAULT_PIPER_VOICE).is_some()
+        || std::fs::read_dir(voices_dir())
+            .ok()
+            .map(|rd| {
+                rd.flatten().any(|e| {
+                    e.path()
+                        .extension()
+                        .and_then(|x| x.to_str())
+                        == Some("onnx")
+                })
+            })
+            .unwrap_or(false)
+}
+
+/// Download a catalogued voice into `~/.local/share/piper/voices/`.
+pub async fn download_voice(id: &str) -> Result<PathBuf, String> {
+    let entry = CATALOG
+        .iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| format!("Unknown voice “{id}” — not in the download catalog"))?;
+    let dir = voices_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let onnx = dir.join(format!("{}.onnx", entry.id));
+    let json = dir.join(format!("{}.onnx.json", entry.id));
+    if onnx.is_file() {
+        return Ok(onnx);
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("AlisonScorpionSatellite/0.8 (piper-voices)")
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|e| e.to_string())?;
+    for (url_path, dest) in [
+        (format!("{}.onnx", entry.hf), &onnx),
+        (format!("{}.onnx.json", entry.hf), &json),
+    ] {
+        let url = format!("{HF_VOICE_BASE}/{url_path}");
+        let resp = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("Download failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Download HTTP {} for {url}", resp.status()));
+        }
+        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        let tmp = dest.with_extension("tmp");
+        std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
+    }
+    Ok(onnx)
+}
+
+/// Set the active Piper voice (downloads from the catalog when needed).
+pub fn set_voice(shell: &Shell, id: &str) {
+    let id = id.trim();
+    if id.is_empty() {
+        return;
+    }
+    if voice_is_installed(id) {
+        shell.update_settings(|st| st.set(keys::TTS_PIPER_VOICE, id));
+        shell.toast(&format!("Voice: {id}"));
+        return;
+    }
+    if !CATALOG.iter().any(|c| c.id == id) {
+        shell.toast(&format!("Voice “{id}” is not installed"));
+        return;
+    }
+    shell.toast(&format!("Downloading {id}…"));
+    let weak = shell.downgrade();
+    let id_owned = id.to_string();
+    glib::spawn_future_local(async move {
+        let result = download_voice(&id_owned).await;
+        let Some(s) = weak.upgrade() else { return };
+        match result {
+            Ok(_) => {
+                s.update_settings(|st| st.set(keys::TTS_PIPER_VOICE, id_owned.as_str()));
+                s.toast(&format!("Voice ready: {id_owned}"));
+            }
+            Err(e) => s.toast(&e),
+        }
+    });
 }
 
 fn pick_backend() -> Option<Backend> {
-    if piper_tts().is_some() && piper_model().is_some() {
+    if piper_tts().is_some() && any_piper_model() {
         return Some(Backend::Piper);
     }
     if which("espeak-ng").is_some() {
@@ -380,7 +655,22 @@ fn speak_from(shell: &Shell, text: String, offset: usize) {
         let weak = shell.downgrade();
         let text_c = text.clone();
         let body_c = body.clone();
-        shell.toast("Synthesizing… (Piper)");
+        let voice_id = selected_voice_id(shell);
+        // Ensure default British female is on disk when nothing else is chosen yet.
+        if !voice_is_installed(&voice_id) && voice_id == DEFAULT_PIPER_VOICE {
+            shell.toast("Downloading default British voice (Cori)…");
+            let weak2 = shell.downgrade();
+            let text2 = text.clone();
+            let off2 = offset;
+            glib::spawn_future_local(async move {
+                let _ = download_voice(DEFAULT_PIPER_VOICE).await;
+                if let Some(s) = weak2.upgrade() {
+                    speak_from(&s, text2, off2);
+                }
+            });
+            return;
+        }
+        shell.toast(&format!("Synthesizing… (Piper · {voice_id})"));
         set_state(TtsState::Playing);
         SESSION.with(|s| {
             *s.borrow_mut() = Some(Session {
@@ -394,7 +684,8 @@ fn speak_from(shell: &Shell, text: String, offset: usize) {
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || {
                 let bin = piper_tts().ok_or_else(|| "piper missing".to_string())?;
-                let model = piper_model().ok_or_else(|| "piper model missing".to_string())?;
+                let model = piper_model_for(&voice_id)
+                    .ok_or_else(|| format!("piper voice “{voice_id}” missing"))?;
                 let wav = std::env::temp_dir().join(format!("asx-tts-{}.wav", std::process::id()));
                 let mut synth = ProcCommand::new(bin);
                 // Debian/Ubuntu ship phoneme tables under /usr/lib/…/espeak-ng-data.
@@ -736,6 +1027,30 @@ pub fn tts_button(shell: &Shell) -> gtk::Button {
 }
 
 pub fn register(shell: &Shell) {
+    // Persist default British female voice when unset.
+    if shell
+        .settings()
+        .string(keys::TTS_PIPER_VOICE)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none()
+    {
+        shell.update_settings(|st| st.set(keys::TTS_PIPER_VOICE, DEFAULT_PIPER_VOICE));
+    }
+    // Background-fetch Cori if Piper is present but the default voice is missing.
+    if piper_tts().is_some() && !voice_is_installed(DEFAULT_PIPER_VOICE) {
+        let weak = shell.downgrade();
+        glib::spawn_future_local(async move {
+            match download_voice(DEFAULT_PIPER_VOICE).await {
+                Ok(_) => {
+                    if let Some(s) = weak.upgrade() {
+                        s.toast("Read to Me: British voice Cori ready");
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "default piper voice download failed"),
+            }
+        });
+    }
     register_action(shell, "read-to-me", &["<Control><Alt>s"], primary_click);
     // Pause/resume while speaking (same as left-click on the speaker).
     register_action(shell, "tts-pause-toggle", &["<Control><Alt>p"], primary_click);
