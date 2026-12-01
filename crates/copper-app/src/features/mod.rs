@@ -30,6 +30,7 @@ pub mod asx_domain_info;
 pub mod asx_links;
 pub mod asx_privacy_net;
 pub mod asx_session_stats;
+pub mod asx_search_pack;
 pub mod asx_selection_menu;
 pub mod asx_tts;
 pub mod asx_summarize;
@@ -89,6 +90,7 @@ pub fn register(shell: &Shell) {
     asx_summarize::register(shell);
     asx_deep_thought::register(shell);
     asx_reason::register(shell);
+    asx_search_pack::register(shell);
     asx_connectivity::register(shell);
     asx_clear_urls::register(shell);
     asx_speculative::register(shell);

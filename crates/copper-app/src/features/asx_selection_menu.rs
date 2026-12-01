@@ -1,11 +1,11 @@
 //! Page context menu: **Define** and **Search** when text is selected.
 //!
 //! Define → Free Dictionary API (network) with `webster` offline fallback.
-//! Search → new tab using the Settings search-engine template.
+//! Search → structured [`SearchPack`] (hits → FactSheet / Deep Thought / Reason);
+//! Settings engine used for browse-target metadata (and fallback SERP tab).
 
-use crate::addons;
+use crate::features::asx_search_pack;
 use crate::shell::{GtkShell, Shell};
-use copper_core::address;
 use copper_engine::{PageView, World};
 use gtk4 as gtk;
 use gtk4::gio;
@@ -152,12 +152,7 @@ fn search_selected(shell: &Shell) {
             return;
         };
         LAST_SELECTION.with(|c| *c.borrow_mut() = text.clone());
-        let template = s.settings().search_template();
-        let Some(url) = address::url_for_template(&template, &text) else {
-            s.toast("Could not build a search URL.");
-            return;
-        };
-        addons::view::open_tab(&s, url.as_str());
+        asx_search_pack::run_query(&s, &text);
     });
 }
 
