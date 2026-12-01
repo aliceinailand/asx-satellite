@@ -14,6 +14,8 @@ release dates.
   `aliceinailand/asx-satellite` issues via `github-token`, then `gh`, then a
   pre-filled browser `issues/new` URL. Settings → Privacy → Crash debug
   reports includes **Automatically submit crash debug reports**.
+- **Crash viewer hides Copy.** Submit only in that section (`show_copy=false`).
+
 
 ## 0.6.4 — 2026-11-17
 

@@ -155,6 +155,7 @@ fn show_view(shell: &Shell, report_path: PathBuf) {
         &name,
         &text,
         true,
+        false, // Alice: no Copy in crash report — Submit only
         Some((
             "Submit",
             std::rc::Rc::new(move |s: &Shell| {
