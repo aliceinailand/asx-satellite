@@ -23,11 +23,27 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const MAX_CHARS: usize = 5_000;
-/// Approx speaking rate for pause offset estimate when chunking is mid-flight.
+/// Approx speaking rate for pause offset estimate when chunking is mid-flight
+/// at 1.0× speed. Scaled by [`Session::speed`] in [`estimate_offset`].
 const CHARS_PER_SEC: f64 = 14.0;
 
 /// Default Piper voice: female British English (Cori, medium).
 pub const DEFAULT_PIPER_VOICE: &str = "en_GB-cori-medium";
+
+/// Default Read to Me speed multiplier. One step above 1.0× — Cori at 1.0×
+/// reads too slow for page selection.
+pub const DEFAULT_TTS_SPEED: f64 = 1.25;
+
+/// Discrete speed choices for Settings › General › Read to Me speed.
+pub const SPEED_OPTIONS: &[(f64, &str)] = &[
+    (0.50, "0.50× · Slow"),
+    (0.75, "0.75×"),
+    (1.00, "1.00×"),
+    (1.25, "1.25× · Default"),
+    (1.50, "1.50× · Fast"),
+    (1.75, "1.75×"),
+    (2.00, "2.00× · Faster"),
+];
 
 const HF_VOICE_BASE: &str =
     "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0";
@@ -154,6 +170,8 @@ struct Session {
     started_at: Instant,
     child: Option<Child>,
     generation: u64,
+    /// Speaking rate multiplier active for this utterance (`1.0` = normal).
+    speed: f64,
 }
 
 thread_local! {
@@ -260,6 +278,58 @@ pub fn selected_voice_id(shell: &Shell) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_PIPER_VOICE)
         .to_string()
+}
+
+/// Speaking rate multiplier from Settings (`1.0` = normal). Clamped to `0.5`–`2.0`.
+pub fn selected_speed(shell: &Shell) -> f64 {
+    let raw = shell
+        .settings()
+        .number(keys::TTS_SPEED)
+        .unwrap_or(DEFAULT_TTS_SPEED);
+    if !raw.is_finite() {
+        return DEFAULT_TTS_SPEED;
+    }
+    raw.clamp(0.5, 2.0)
+}
+
+/// Persist speaking rate from the Settings combo.
+pub fn set_speed(shell: &Shell, speed: f64) {
+    let speed = if speed.is_finite() {
+        speed.clamp(0.5, 2.0)
+    } else {
+        DEFAULT_TTS_SPEED
+    };
+    shell.update_settings(|st| st.set(keys::TTS_SPEED, speed));
+}
+
+/// Piper `--length_scale`: higher = slower. Invert the UI speed multiplier.
+fn piper_length_scale(speed: f64) -> f64 {
+    let s = if speed.is_finite() && speed > 0.0 {
+        speed.clamp(0.5, 2.0)
+    } else {
+        DEFAULT_TTS_SPEED
+    };
+    (1.0 / s).clamp(0.5, 2.0)
+}
+
+/// espeak-ng `-s` words-per-minute from UI speed (base 160 at 1.0×).
+fn espeak_wpm(speed: f64) -> u32 {
+    let s = if speed.is_finite() && speed > 0.0 {
+        speed.clamp(0.5, 2.0)
+    } else {
+        DEFAULT_TTS_SPEED
+    };
+    ((160.0 * s).round() as u32).clamp(80, 450)
+}
+
+/// speech-dispatcher `-r` (−100…+100) from UI speed.
+fn spd_rate(speed: f64) -> i32 {
+    let s = if speed.is_finite() && speed > 0.0 {
+        speed.clamp(0.5, 2.0)
+    } else {
+        DEFAULT_TTS_SPEED
+    };
+    (((s - 1.0) * 100.0).round() as i32).clamp(-100, 100)
 }
 
 /// All voices for the Settings combo: curated catalog + any extra installed onnx.
@@ -562,11 +632,12 @@ fn ask_select_text(shell: &Shell) {
     d.present(Some(shell.window()));
 }
 
-fn spawn_stream_backend(backend: Backend, chunk: &str) -> Result<Child, String> {
+fn spawn_stream_backend(backend: Backend, chunk: &str, speed: f64) -> Result<Child, String> {
     match backend {
         Backend::EspeakNg => {
+            let wpm = espeak_wpm(speed).to_string();
             let mut child = ProcCommand::new("espeak-ng")
-                .args(["-v", "en-us", "-s", "160", "-p", "50"])
+                .args(["-v", "en-us", "-s", &wpm, "-p", "50"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -578,8 +649,9 @@ fn spawn_stream_backend(backend: Backend, chunk: &str) -> Result<Child, String> 
             Ok(child)
         }
         Backend::SpdSay => {
+            let rate = spd_rate(speed).to_string();
             let mut child = ProcCommand::new("spd-say")
-                .args(["-w", "-e"])
+                .args(["-w", "-e", "-r", &rate])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -656,6 +728,8 @@ fn speak_from(shell: &Shell, text: String, offset: usize) {
         let text_c = text.clone();
         let body_c = body.clone();
         let voice_id = selected_voice_id(shell);
+        let speed = selected_speed(shell);
+        let length_scale = piper_length_scale(speed);
         // Ensure default British female is on disk when nothing else is chosen yet.
         if !voice_is_installed(&voice_id) && voice_id == DEFAULT_PIPER_VOICE {
             shell.toast("Downloading default British voice (Cori)…");
@@ -670,7 +744,7 @@ fn speak_from(shell: &Shell, text: String, offset: usize) {
             });
             return;
         }
-        shell.toast(&format!("Synthesizing… (Piper · {voice_id})"));
+        shell.toast(&format!("Synthesizing… (Piper · {voice_id} · {speed:.2}×)"));
         set_state(TtsState::Playing);
         SESSION.with(|s| {
             *s.borrow_mut() = Some(Session {
@@ -679,6 +753,7 @@ fn speak_from(shell: &Shell, text: String, offset: usize) {
                 started_at: Instant::now(),
                 child: None,
                 generation,
+                speed,
             });
         });
         glib::spawn_future_local(async move {
@@ -712,12 +787,15 @@ fn speak_from(shell: &Shell, text: String, offset: usize) {
                         synth.env("LD_LIBRARY_PATH", paths);
                     }
                 }
+                let length_s = format!("{length_scale:.4}");
                 let mut synth = synth
                     .args([
                         "--model",
                         model.to_str().unwrap_or(""),
                         "--output_file",
                         wav.to_str().unwrap_or(""),
+                        "--length_scale",
+                        &length_s,
                     ])
                     .stdin(Stdio::piped())
                     .stdout(Stdio::null())
@@ -806,7 +884,8 @@ fn speak_from(shell: &Shell, text: String, offset: usize) {
 fn speak_from_stream(shell: &Shell, text: String, offset: usize, backend: Backend) {
     let body: String = text.chars().skip(offset).take(MAX_CHARS).collect();
     let generation = GEN.fetch_add(1, Ordering::Relaxed) + 1;
-    let child = match spawn_stream_backend(backend, &body) {
+    let speed = selected_speed(shell);
+    let child = match spawn_stream_backend(backend, &body, speed) {
         Ok(c) => c,
         Err(e) => {
             shell.toast(&format!("Speech failed: {e}"));
@@ -821,6 +900,7 @@ fn speak_from_stream(shell: &Shell, text: String, offset: usize, backend: Backen
             started_at: Instant::now(),
             child: Some(child),
             generation,
+            speed,
         });
     });
     set_state(TtsState::Playing);
@@ -829,13 +909,14 @@ fn speak_from_stream(shell: &Shell, text: String, offset: usize, backend: Backen
         Backend::EspeakNg => "espeak-ng",
         Backend::SpdSay => "Speech Dispatcher",
     };
-    shell.toast(&format!("Reading… ({via})"));
+    shell.toast(&format!("Reading… ({via} · {speed:.2}×)"));
     start_watch(generation);
 }
 
 fn estimate_offset(sess: &Session) -> usize {
     let elapsed = sess.started_at.elapsed().as_secs_f64();
-    let advanced = (elapsed * CHARS_PER_SEC) as usize;
+    let rate = CHARS_PER_SEC * sess.speed.clamp(0.5, 2.0);
+    let advanced = (elapsed * rate) as usize;
     (sess.offset + advanced).min(sess.text.chars().count())
 }
 
@@ -1036,6 +1117,10 @@ pub fn register(shell: &Shell) {
         .is_none()
     {
         shell.update_settings(|st| st.set(keys::TTS_PIPER_VOICE, DEFAULT_PIPER_VOICE));
+    }
+    // Persist default speed (1.25×) when unset.
+    if shell.settings().number(keys::TTS_SPEED).is_none() {
+        shell.update_settings(|st| st.set(keys::TTS_SPEED, DEFAULT_TTS_SPEED));
     }
     // Background-fetch Cori if Piper is present but the default voice is missing.
     if piper_tts().is_some() && !voice_is_installed(DEFAULT_PIPER_VOICE) {

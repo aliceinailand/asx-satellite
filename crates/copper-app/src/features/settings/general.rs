@@ -104,6 +104,27 @@ pub fn page(shell: &Shell) -> adw::PreferencesPage {
             }
         },
     ));
+    let speed_labels: Vec<&str> = crate::features::asx_tts::SPEED_OPTIONS
+        .iter()
+        .map(|(_, label)| *label)
+        .collect();
+    let current_speed = crate::features::asx_tts::selected_speed(shell);
+    let speed_at = crate::features::asx_tts::SPEED_OPTIONS
+        .iter()
+        .position(|(v, _)| (*v - current_speed).abs() < 0.01)
+        .unwrap_or(3); // 1.25× Default
+    here.add(&combo(
+        shell,
+        "Read to Me speed",
+        "Speaking rate for Piper, espeak-ng, and Speech Dispatcher. Takes effect on the next Read to Me.",
+        &speed_labels,
+        speed_at,
+        move |s, i| {
+            if let Some((speed, _)) = crate::features::asx_tts::SPEED_OPTIONS.get(i) {
+                crate::features::asx_tts::set_speed(s, *speed);
+            }
+        },
+    ));
     let tts_resume = shell.settings().bool_or(keys::TTS_RESUME_AFTER_PAUSE, true);
     here.add(&switch(
         shell,

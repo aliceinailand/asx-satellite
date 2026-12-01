@@ -75,6 +75,8 @@ pub mod keys {
     pub const TTS_RESUME_AFTER_PAUSE: &str = "tts.resume_after_pause";
     /// Piper voice id (onnx stem), e.g. `en_GB-cori-medium`. Default British female.
     pub const TTS_PIPER_VOICE: &str = "tts.piper_voice";
+    /// Read to Me speaking rate multiplier. `1.0` = normal. Typical range `0.5`–`2.0`.
+    pub const TTS_SPEED: &str = "tts.speed";
     /// When true, only one Alison Scorpion Satellite process; a second launch
     /// focuses the existing window (GApplication unique). Default false.
     pub const SINGLE_INSTANCE: &str = "app.single_instance";
