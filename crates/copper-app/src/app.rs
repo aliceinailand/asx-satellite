@@ -118,11 +118,33 @@ pub fn restart(shell: &Shell) {
     shell.app().quit();
 }
 
+/// Peek `app.single_instance` from settings.json before GApplication starts.
+/// Default false → multiple instances allowed (current behavior).
+fn settings_want_single_instance() -> bool {
+    let path = copper_core::store::Paths::from_env()
+        .config
+        .join("settings.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    match v.get(copper_core::settings::keys::SINGLE_INSTANCE) {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::String(s)) => s == "true",
+        _ => false,
+    }
+}
+
 pub fn run(opts: Options) -> ExitCode {
     let world = std::env::var("COPPER_WORLD").is_ok_and(|w| !w.trim().is_empty());
     let mut flags =
         gio::ApplicationFlags::HANDLES_COMMAND_LINE | gio::ApplicationFlags::HANDLES_OPEN;
-    if opts.scripted() || world {
+    // Scripted / COPPER_WORLD always allow parallel. Otherwise honor Settings
+    // › "Allow only single instance" (default off → NON_UNIQUE).
+    let single = !opts.scripted() && !world && settings_want_single_instance();
+    if !single {
         flags |= gio::ApplicationFlags::NON_UNIQUE;
     }
     let app = adw::Application::new(Some(crate::APP_ID), flags);
@@ -152,6 +174,16 @@ pub fn run(opts: Options) -> ExitCode {
         let opts = Options::parse(args).unwrap_or_default();
         activate(app, opts);
         glib::ExitCode::SUCCESS
+    });
+    // Second launch of a unique instance (desktop icon): focus the open window.
+    // Cold start without a command-line hand-off also lands here.
+    app.connect_activate(|app| {
+        let existing = SHELL.with(|s| s.borrow().clone());
+        if let Some(shell) = existing {
+            shell.window().present();
+            return;
+        }
+        activate(app, Options::default());
     });
     // `GApplication.Open` (a launcher that activates over D-Bus): the same
     // as addresses on the command line.

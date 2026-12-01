@@ -83,6 +83,15 @@ fn which(bin: &str) -> Option<PathBuf> {
 /// Piper TTS binary (not the gaming `piper` GTK app). Heuristic: `--help`
 /// mentions "onnx" or "voice" or the binary lives under a piper-tts path.
 fn piper_tts() -> Option<PathBuf> {
+    // Prefer an explicit user install (desktop PATH often lacks ~/.local/bin).
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        for name in ["piper", "piper-tts"] {
+            let p = home.join(".local/bin").join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
     let candidates = ["piper", "piper-tts"];
     for name in candidates {
         let Some(path) = which(name) else { continue };
@@ -158,6 +167,26 @@ fn kill_child(child: &mut Option<Child>) {
         .stderr(Stdio::null())
         .status();
 }
+
+/// Pause/resume playback without killing the process (works for `aplay` /
+/// `espeak-ng` / `spd-say`). Stop still uses [`kill_child`].
+fn signal_child(child: &Child, sig: i32) -> bool {
+    let pid = child.id() as i32;
+    if pid <= 1 {
+        return false;
+    }
+    // Prefer `kill` binary so we don't need an extra libc crate dep.
+    ProcCommand::new("kill")
+        .args([format!("-{sig}"), pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+const SIGSTOP: i32 = 19; // POSIX SIGSTOP
+const SIGCONT: i32 = 18; // POSIX SIGCONT
 
 fn set_state(s: TtsState) {
     STATE.with(|c| c.set(s));
@@ -367,7 +396,32 @@ fn speak_from(shell: &Shell, text: String, offset: usize) {
                 let bin = piper_tts().ok_or_else(|| "piper missing".to_string())?;
                 let model = piper_model().ok_or_else(|| "piper model missing".to_string())?;
                 let wav = std::env::temp_dir().join(format!("asx-tts-{}.wav", std::process::id()));
-                let mut synth = ProcCommand::new(bin)
+                let mut synth = ProcCommand::new(bin);
+                // Debian/Ubuntu ship phoneme tables under /usr/lib/…/espeak-ng-data.
+                let espeak_data = [
+                    "/usr/lib/x86_64-linux-gnu/espeak-ng-data",
+                    "/usr/lib/espeak-ng-data",
+                    "/usr/share/espeak-ng-data",
+                ]
+                .into_iter()
+                .find(|p| PathBuf::from(p).join("phontab").is_file());
+                if let Some(data) = espeak_data {
+                    synth.env("ESPEAK_DATA_PATH", data);
+                }
+                // Piper ships shared libs next to ~/.local/lib/piper.
+                if let Some(home) = std::env::var_os("HOME") {
+                    let lib = PathBuf::from(home).join(".local/lib/piper");
+                    if lib.is_dir() {
+                        let cur = std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
+                        let mut paths = lib.into_os_string();
+                        if !cur.is_empty() {
+                            paths.push(":");
+                            paths.push(cur);
+                        }
+                        synth.env("LD_LIBRARY_PATH", paths);
+                    }
+                }
+                let mut synth = synth
                     .args([
                         "--model",
                         model.to_str().unwrap_or(""),
@@ -498,21 +552,65 @@ fn pause(shell: &Shell) {
     if current_state() != TtsState::Playing {
         return;
     }
+    let mut stopped_player = false;
     SESSION.with(|s| {
         if let Some(sess) = s.borrow_mut().as_mut() {
-            let next = estimate_offset(sess);
-            sess.offset = next;
-            kill_child(&mut sess.child);
+            // Prefer freeze-in-place so Piper WAV / espeak mid-utterance
+            // resume without re-synthesis (kill+estimate was the pause bug).
+            if let Some(child) = sess.child.as_ref() {
+                if signal_child(child, SIGSTOP) {
+                    stopped_player = true;
+                } else {
+                    let next = estimate_offset(sess);
+                    sess.offset = next;
+                    kill_child(&mut sess.child);
+                }
+            } else {
+                // Still synthesizing (Piper): keep session, mark paused so
+                // the async path will not start aplay.
+                let next = estimate_offset(sess);
+                sess.offset = next;
+            }
         }
     });
     set_state(TtsState::Paused);
-    shell.toast("Paused");
+    shell.toast(if stopped_player {
+        "Paused"
+    } else {
+        "Paused (will resume from here)"
+    });
 }
 
 fn resume(shell: &Shell) {
     if current_state() != TtsState::Paused {
         return;
     }
+    // If the playback child is still alive (SIGSTOP), continue it.
+    let cont = SESSION.with(|s| {
+        let borrow = s.borrow();
+        let Some(sess) = borrow.as_ref() else {
+            return false;
+        };
+        let Some(child) = sess.child.as_ref() else {
+            return false;
+        };
+        signal_child(child, SIGCONT)
+    });
+    if cont {
+        set_state(TtsState::Playing);
+        let generation = SESSION.with(|s| {
+            s.borrow()
+                .as_ref()
+                .map(|x| x.generation)
+                .unwrap_or(0)
+        });
+        if generation > 0 {
+            start_watch(generation);
+        }
+        shell.toast("Reading…");
+        return;
+    }
+
     let (text, offset) = SESSION.with(|s| {
         s.borrow()
             .as_ref()
@@ -639,6 +737,8 @@ pub fn tts_button(shell: &Shell) -> gtk::Button {
 
 pub fn register(shell: &Shell) {
     register_action(shell, "read-to-me", &["<Control><Alt>s"], primary_click);
+    // Pause/resume while speaking (same as left-click on the speaker).
+    register_action(shell, "tts-pause-toggle", &["<Control><Alt>p"], primary_click);
     register_action(shell, "stop-reading", &[], stop_reading);
     register_command(
         shell,
