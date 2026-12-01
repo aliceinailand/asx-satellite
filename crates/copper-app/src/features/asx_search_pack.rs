@@ -134,6 +134,12 @@ impl SearchPack {
         }
         out.push_str("---\n\n");
         out.push_str("_Construct artifact — verify sources before relying on snippets._\n");
+        if self.provider.contains("brave") {
+            out.push_str(&format!(
+                "\n_{}_\n",
+                copper_mcp::brave_search::attribution()
+            ));
+        }
         out
     }
 }
@@ -287,6 +293,38 @@ pub async fn fetch_pack(query: &str, engine_id: &str, engine_name: &str) -> Resu
     if q.chars().count() > MAX_QUERY_CHARS {
         return Err(format!("Query too long (max {MAX_QUERY_CHARS} chars)"));
     }
+
+    // Prefer Brave Search API when a key is set (Settings › Agents or env).
+    if copper_mcp::brave_search::api_key().is_some() {
+        match copper_mcp::brave_search::search_hits(q, MAX_HITS as u8).await {
+            Ok(brave_hits) if !brave_hits.is_empty() => {
+                let hits: Vec<SearchHit> = brave_hits
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, h)| SearchHit {
+                        position: (i as u32) + 1,
+                        title: h.title,
+                        url: h.url,
+                        snippet: h.description,
+                    })
+                    .collect();
+                return Ok(SearchPack {
+                    query: q.to_string(),
+                    engine: engine_id.to_string(),
+                    engine_name: engine_name.to_string(),
+                    provider: format!(
+                        "brave_search_api ({})",
+                        copper_mcp::brave_search::attribution()
+                    ),
+                    created: now_stamp(),
+                    hits,
+                });
+            }
+            Ok(_) => tracing::warn!("Brave Search returned no hits; falling back to DDG HTML"),
+            Err(e) => tracing::warn!(error = %e, "Brave Search failed; falling back to DDG HTML"),
+        }
+    }
+
     let client = reqwest::Client::builder()
         .user_agent("AlisonScorpionSatellite/0.8 (research; +https://alisonscorpion.com)")
         .timeout(std::time::Duration::from_secs(20))

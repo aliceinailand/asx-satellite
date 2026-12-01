@@ -88,6 +88,9 @@ pub mod keys {
     pub const SEARCH_ENGINE: &str = "search.engine";
     /// Linux only: custom search URL template (`{q}` or `%s`) when engine is `custom`.
     pub const SEARCH_CUSTOM_URL: &str = "search.custom_url";
+    /// Brave Search API subscription token (`X-Subscription-Token`). Prefer
+    /// env `BRAVE_SEARCH_API_KEY` when set. Never log the value.
+    pub const BRAVE_SEARCH_API_KEY: &str = "search.brave_api_key";
 
     // ASX Satellite feature toggles (flat keys; nested `features` object also accepted).
     pub const FEATURE_SESSIONS: &str = "features.sessions";
