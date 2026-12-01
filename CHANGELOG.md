@@ -5,6 +5,13 @@ release dates.
 
 ## Unreleased
 
+## ASX Satellite face 0.8.13 — 2026-12-01
+
+### Changed
+
+- **Settings bottom tabs are A–Z by title** (About, Agents, Cloud, …).
+  Replaces the Mac rail order.
+
 ## ASX Satellite face 0.8.12 — 2026-12-01
 
 ### Added

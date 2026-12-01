@@ -24,7 +24,7 @@ use libadwaita::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// The page's name in the dialog (`window/settings.rs ORDER`).
+/// The page's name in the Settings dialog (sorted A–Z by title).
 pub const ID: &str = "intelligence";
 
 const TIERS: [(Tier, &str, &str); 3] = [
