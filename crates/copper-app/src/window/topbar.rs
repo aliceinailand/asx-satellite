@@ -116,11 +116,7 @@ impl TopBar {
             "Zoom In",
             "win.zoom-in",
         ));
-        bar.append(&crate::features::asx_workspace::action_icon(
-            "audio-volume-high-symbolic",
-            "Read to Me",
-            "win.read-to-me",
-        ));
+        bar.append(&crate::features::asx_tts::tts_button(shell));
         if crate::features::asx_safety::feature_on(
             shell,
             copper_core::settings::keys::FEATURE_INCOGNITO,

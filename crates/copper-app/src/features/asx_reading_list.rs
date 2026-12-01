@@ -761,7 +761,7 @@ fn build_panel(shell: &Shell) -> (gtk::Widget, Rc<dyn Fn(&Shell)>) {
     });
     frame.foot.append(&export);
 
-    let clear = ui::pill("Remove All", false);
+    let clear = ui::pill_danger("Remove All");
     clear.add_css_class("danger");
     let weak = shell.downgrade();
     clear.connect_clicked(move |_| {

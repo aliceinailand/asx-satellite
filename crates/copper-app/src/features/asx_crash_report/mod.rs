@@ -1,9 +1,11 @@
 //! Privacy-preserving panic crash reports for ASX Satellite.
 //!
 //! Local capture is always on (disk only). Nothing is sent unless the user
-//! clicks Submit (or Settings → Privacy → Crash reports = Always) **and** a
-//! maintainer GitHub App token exists at
-//! `$XDG_CONFIG_HOME/asx-satellite/github-token`.
+//! clicks **Submit**, or Settings → Privacy → Crash debug reports is set to
+//! **Automatically submit crash debug reports**.
+//!
+//! Submit order: `github-token` file → `gh` CLI → browser pre-filled
+//! `issues/new` (no copy/paste). Destination: `aliceinailand/asx-satellite`.
 //!
 //! Distinct from [`copper_shell_core::crash`] (tab/page crash records).
 
@@ -14,7 +16,7 @@ mod ui;
 
 pub use scrub::{scrub_report_strings, scrub_text};
 pub use store::{Mode, delete_all_reports, list_pending_reports, mode, set_mode};
-pub use submit::token_available;
+pub use submit::{can_api_submit, token_available};
 
 use store::{Report, write_report};
 use std::panic;

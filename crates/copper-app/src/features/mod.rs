@@ -10,6 +10,7 @@
 pub mod asx_activity;
 pub mod asx_clear_urls;
 pub mod asx_connectivity;
+pub mod asx_construct;
 pub mod asx_content;
 pub mod asx_crash_report;
 pub mod asx_dark_reader;
@@ -81,6 +82,7 @@ pub fn register(shell: &Shell) {
     asx_session_stats::register(shell);
     asx_tts::register(shell);
     asx_links::register(shell);
+    asx_construct::register(shell);
     asx_summarize::register(shell);
     asx_deep_thought::register(shell);
     asx_reason::register(shell);

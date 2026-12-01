@@ -198,6 +198,30 @@ pub fn register_lanes(shell: &Shell) {
     crate::addons::register(shell); // Addons: sync, settings, updates, COPPER_SELFTEST=addons
 }
 
+/// Confirm before clearing loose tabs. States exactly what closes and that Undo exists.
+pub fn ask_clear_tabs(shell: &Shell) {
+    let n = shell.clearable_tabs().len();
+    if n == 0 {
+        return;
+    }
+    let heading = format!(
+        "Clear {n} tab{}?",
+        if n == 1 { "" } else { "s" }
+    );
+    crate::features::settings::confirm(
+        shell,
+        &heading,
+        "Closes loose tabs in this container that are not pinned, Saved, grouped, blank, canvases, or used by an agent. Pins and Saved rows stay. You can Undo for about 6 seconds after clearing.",
+        "Clear Tabs",
+        |s| {
+            let n = s.clear_tabs();
+            if n > 0 {
+                s.ui().cleared_toast(n);
+            }
+        },
+    );
+}
+
 fn with_active(s: &Shell, f: impl FnOnce(&Shell, &TabId)) {
     if let Some(id) = s.active_id() {
         f(s, &id);
@@ -219,12 +243,7 @@ pub fn register_core(shell: &Shell) {
     register_action(shell, "reopen-tab", &["<Control><Shift>t"], |s| {
         s.reopen();
     });
-    register_action(shell, "clear-tabs", &["<Control><Shift>k"], |s| {
-        let n = s.clear_tabs();
-        if n > 0 {
-            s.ui().cleared_toast(n);
-        }
-    });
+    register_action(shell, "clear-tabs", &["<Control><Shift>k"], ask_clear_tabs);
     register_action(shell, "undo-clear", &[], |s| {
         s.undo_clear();
     });
@@ -646,12 +665,7 @@ pub fn register_core(shell: &Shell) {
         })
         .shortcut("Ctrl+W")
         .when(|s| s.active_id().is_some()),
-        Command::new("clear-tabs", "Clear Tabs", "go-down-symbolic", |s| {
-            let n = s.clear_tabs();
-            if n > 0 {
-                s.ui().cleared_toast(n);
-            }
-        })
+        Command::new("clear-tabs", "Clear Tabs", "go-down-symbolic", ask_clear_tabs)
         .shortcut("Ctrl+Shift+K")
         .when(|s| !s.clearable_tabs().is_empty()),
         Command::new("pin-tab", "Pin or Unpin Tab", "view-pin-symbolic", |s| {

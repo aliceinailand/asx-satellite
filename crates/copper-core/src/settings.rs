@@ -71,6 +71,8 @@ pub mod keys {
     pub const AUTOCORRECT: &str = "autocorrect";
     /// One-time toast when spell check is on but no en_US dictionary is installed.
     pub const SPELL_DICT_TOAST_SHOWN: &str = "spell_check.dict_toast_shown";
+    /// Read to Me: after pause, resume from the pause point (true) or restart from the selection start (false).
+    pub const TTS_RESUME_AFTER_PAUSE: &str = "tts.resume_after_pause";
     /// `h12` | `h24` | `h48` | `never`. Default `h24`.
     pub const SECTIONS_ARCHIVE: &str = "sections.archive";
     /// `zoom.<host>`: a site's zoom (number; absent = 100%; Mac

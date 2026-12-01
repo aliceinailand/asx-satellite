@@ -82,6 +82,16 @@ pub fn page(shell: &Shell) -> adw::PreferencesPage {
             apply_spell_checking(s);
         },
     ));
+    let tts_resume = shell.settings().bool_or(keys::TTS_RESUME_AFTER_PAUSE, true);
+    here.add(&switch(
+        shell,
+        "Resume after pause",
+        "Read to Me: after pause, continue from where you stopped. Off always restarts from the start of the selection. Left-click toggles play/pause; right-click stops.",
+        tts_resume,
+        |s, on| {
+            s.update_settings(|st| st.set(keys::TTS_RESUME_AFTER_PAUSE, on));
+        },
+    ));
     page.add(&here);
     show_default(&default, &make, &tick);
     let weak = shell.downgrade();

@@ -1220,25 +1220,50 @@ pub fn info_button(shell: &Shell) -> gtk::Button {
 }
 
 fn tab_metrics_line(t: &TabStats) -> String {
-    let mem = format_mem_kb(t.memory_kb);
     match t.page_metrics.as_ref() {
         Some(m) => {
-            let sm = m
-                .sitemap
-                .as_ref()
-                .map(|_| "sitemap")
-                .unwrap_or("no sitemap");
+            let sm = if m.sitemap.is_some() {
+                "yes"
+            } else if m.sitemap_probed {
+                "no"
+            } else {
+                "…"
+            };
             format!(
-                "{mem} · {} words · {}¶ · {} img · {} assets · ~{} pg · {sm}",
-                format_words(m.words),
-                m.paragraphs,
-                m.images,
-                m.total_assets,
-                m.est_pages
+                "words {words} · paragraphs {paras} · images {imgs} · assets {assets} · pages ~{pages} · sitemap {sm}",
+                words = format_words(m.words),
+                paras = m.paragraphs,
+                imgs = m.images,
+                assets = m.total_assets,
+                pages = m.est_pages,
             )
         }
-        None => format!("{mem} · …"),
+        None => "page metrics …".into(),
     }
+}
+
+fn tab_assets_total(t: &TabStats) -> Option<u32> {
+    t.page_metrics.as_ref().map(|m| m.total_assets)
+}
+
+fn tab_weight_line(t: &TabStats) -> Option<String> {
+    let m = t.page_metrics.as_ref()?;
+    let total = m
+        .weight_images_bytes
+        .saturating_add(m.weight_scripts_bytes)
+        .saturating_add(m.weight_styles_bytes)
+        .saturating_add(m.weight_other_bytes);
+    if total == 0 && m.total_assets == 0 {
+        return None;
+    }
+    Some(format!(
+        "transfer ~{} (images {} · scripts {} · styles {} · other {})",
+        format_bytes(total),
+        format_bytes(m.weight_images_bytes),
+        format_bytes(m.weight_scripts_bytes),
+        format_bytes(m.weight_styles_bytes),
+        format_bytes(m.weight_other_bytes),
+    ))
 }
 
 fn domain_rdap_line(d: &DomainStats) -> String {
@@ -1252,8 +1277,11 @@ fn domain_rdap_line(d: &DomainStats) -> String {
         .domain_age_years
         .map(|y| format!("{:.0} yrs", y.floor()))
         .unwrap_or_else(|| "—".into());
-    let sm = d.sitemap.as_ref().map(|_| "sitemap").unwrap_or("—");
-    format!("{reg} · {year} · {age} · {sm}")
+    let sm = match &d.sitemap {
+        Some(_) => "yes",
+        None => "—",
+    };
+    format!("registrar {reg} · registered {year} · age {age} · sitemap {sm}")
 }
 
 fn summary_text(
@@ -1263,6 +1291,7 @@ fn summary_text(
     active_n: usize,
     inactive_n: usize,
     data_bytes: u64,
+    active_tab_id: Option<&str>,
 ) -> String {
     let (total_kb, tabs_kb) = container_memory_kb(stats);
     let any_pid = stats.tabs.iter().any(|t| t.web_process_pid.is_some());
@@ -1275,10 +1304,25 @@ fn summary_text(
             format_mem_kb(Some(tabs_kb))
         )
     };
+    let current_assets = active_tab_id
+        .and_then(|id| stats.tabs.iter().find(|t| t.tab_id == id))
+        .map(|t| {
+            let assets = tab_assets_total(t)
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "…".into());
+            let weight = tab_weight_line(t).unwrap_or_default();
+            if weight.is_empty() {
+                format!("Current tab assets: {assets}")
+            } else {
+                format!("Current tab assets: {assets} · {weight}")
+            }
+        })
+        .unwrap_or_else(|| "Current tab assets: —".into());
     format!(
         "Opened: {opened}   Duration: {duration}\n\
          Tabs: {active_n} active / {inactive_n} inactive   Total loads: {loads}\n\
          {mem_line}\n\
+         {current_assets}\n\
          Downloads: {dl} files ({bytes})   Offline saves: {off}   Reading list: {rl}\n\
          Local data (app share dirs): {data}",
         loads = stats.total_page_loads,
@@ -1350,7 +1394,13 @@ fn present_info(shell: &Shell) {
     body.set_margin_end(16);
 
     let summary = gtk::Label::new(Some(&summary_text(
-        &stats, &opened, &duration, active_n, inactive_n, data_bytes,
+        &stats,
+        &opened,
+        &duration,
+        active_n,
+        inactive_n,
+        data_bytes,
+        active_id.as_deref(),
     )));
     summary.set_xalign(0.0);
     summary.add_css_class("body");
@@ -1358,18 +1408,19 @@ fn present_info(shell: &Shell) {
     body.append(&summary);
 
     let note = gtk::Label::new(Some(
-        "Local session stats. Memory is VmRSS (± shared). RDAP/sitemap refresh in the background when online; cached values show instantly.",
+        "Local session stats. Memory is VmRSS (± shared). Assets = network resources on the current tab. RDAP/sitemap refresh in the background when online; cached values show instantly.",
     ));
     note.add_css_class("dim-label");
     note.set_xalign(0.0);
     note.set_wrap(true);
     body.append(&note);
 
-    // Tab table
+    // Tab table — SizeGroups keep Dwell / Memory / Assets / Visits lined up.
     body.append(&section_label("Tabs (by dwell)"));
     let tab_list = gtk::ListBox::new();
     tab_list.add_css_class("boxed-list");
     tab_list.set_selection_mode(gtk::SelectionMode::None);
+    let tab_cols = column_groups(4); // dwell, memory, assets, visits
     let mut tabs = stats.tabs.clone();
     tabs.sort_by(|a, b| {
         a.domain
@@ -1379,12 +1430,17 @@ fn present_info(shell: &Shell) {
     if tabs.is_empty() {
         tab_list.append(&empty_row("No tab stats yet — browse a bit, then reopen Info."));
     } else {
-        tab_list.append(&header_row(&[
-            ("Title / URL + metrics", true),
-            ("Dwell", false),
-            ("Memory", false),
-            ("Visits", false),
-        ]));
+        tab_list.append(&aligned_row(
+            &[
+                ("Title / URL + metrics", true, 0),
+                ("Dwell", false, 10),
+                ("Memory", false, 10),
+                ("Assets", false, 8),
+                ("Visits", false, 8),
+            ],
+            &tab_cols,
+            true,
+        ));
         let mut last_domain = String::new();
         for t in &tabs {
             if t.domain != last_domain && !t.domain.is_empty() {
@@ -1406,12 +1462,23 @@ fn present_info(shell: &Shell) {
                 t.title.as_str()
             };
             let left = format!("{title}\n{}\n{}", t.url, tab_metrics_line(t));
-            tab_list.append(&data_row(&[
-                (left, true),
-                (format_duration(t.total_dwell_secs), false),
-                (format_mem_kb(t.memory_kb), false),
-                (t.visit_count.to_string(), false),
-            ]));
+            let assets = tab_assets_total(t)
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "…".into());
+            let dwell = format_duration(t.total_dwell_secs);
+            let mem = format_mem_kb(t.memory_kb);
+            let visits = t.visit_count.to_string();
+            tab_list.append(&aligned_row(
+                &[
+                    (left.as_str(), true, 0),
+                    (dwell.as_str(), false, 10),
+                    (mem.as_str(), false, 10),
+                    (assets.as_str(), false, 8),
+                    (visits.as_str(), false, 8),
+                ],
+                &tab_cols,
+                false,
+            ));
         }
     }
     let tab_scroller = ui::scroller(&tab_list);
@@ -1422,17 +1489,22 @@ fn present_info(shell: &Shell) {
     let dom_list = gtk::ListBox::new();
     dom_list.add_css_class("boxed-list");
     dom_list.set_selection_mode(gtk::SelectionMode::None);
+    let dom_cols = column_groups(2); // visits, downloads
     let mut domains = stats.domains.clone();
     domains.sort_by(|a, b| b.visit_count.cmp(&a.visit_count));
     if domains.is_empty() {
         dom_list.append(&empty_row("No domain stats yet."));
     } else {
-        dom_list.append(&header_row(&[
-            ("Domain", true),
-            ("Visits", false),
-            ("Downloads", false),
-            ("Registrar · Year · Age · Sitemap", true),
-        ]));
+        dom_list.append(&aligned_row(
+            &[
+                ("Domain", true, 0),
+                ("Visits", false, 8),
+                ("Downloads", false, 14),
+                ("Registration", true, 0),
+            ],
+            &dom_cols,
+            true,
+        ));
         for d in &domains {
             let dl = if d.download_count == 0 {
                 "—".into()
@@ -1444,12 +1516,18 @@ fn present_info(shell: &Shell) {
                     format_exts(&d.download_extensions)
                 )
             };
-            dom_list.append(&data_row(&[
-                (d.domain.clone(), true),
-                (d.visit_count.to_string(), false),
-                (dl, false),
-                (domain_rdap_line(d), true),
-            ]));
+            let visits = d.visit_count.to_string();
+            let reg = domain_rdap_line(d);
+            dom_list.append(&aligned_row(
+                &[
+                    (d.domain.as_str(), true, 0),
+                    (visits.as_str(), false, 8),
+                    (dl.as_str(), false, 14),
+                    (reg.as_str(), true, 0),
+                ],
+                &dom_cols,
+                false,
+            ));
         }
     }
     body.append(&ui::scroller(&dom_list));
@@ -1506,6 +1584,7 @@ fn present_info(shell: &Shell) {
     let summary_w = summary.clone();
     let space_poll = space_id.clone();
     let opened_p = opened.clone();
+    let active_id_poll = active_id.clone();
     let alive_p = alive.clone();
     glib::timeout_add_local(Duration::from_secs(MEMORY_POLL_SECS), move || {
         if !alive_p.get() {
@@ -1524,6 +1603,7 @@ fn present_info(shell: &Shell) {
             active_n,
             inactive_n,
             data_bytes,
+            active_id_poll.as_deref(),
         ));
         glib::ControlFlow::Continue
     });
@@ -1558,7 +1638,20 @@ fn empty_row(text: &str) -> gtk::ListBoxRow {
     row
 }
 
-fn header_row(cols: &[(&str, bool)]) -> gtk::ListBoxRow {
+/// One SizeGroup per fixed (non-expand) column so header + data cells share width.
+fn column_groups(n: usize) -> Vec<gtk::SizeGroup> {
+    (0..n)
+        .map(|_| gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal))
+        .collect()
+}
+
+/// Build a ListBox row. `cols` = (text, expand, width_chars). Fixed columns are
+/// right-aligned and join `groups` in order (skip expand columns).
+fn aligned_row(
+    cols: &[(&str, bool, i32)],
+    groups: &[gtk::SizeGroup],
+    header: bool,
+) -> gtk::ListBoxRow {
     let row = gtk::ListBoxRow::new();
     row.set_activatable(false);
     row.set_selectable(false);
@@ -1567,41 +1660,32 @@ fn header_row(cols: &[(&str, bool)]) -> gtk::ListBoxRow {
     h.set_margin_end(8);
     h.set_margin_top(4);
     h.set_margin_bottom(4);
-    for (text, expand) in cols {
+    let mut group_i = 0usize;
+    for (text, expand, width) in cols {
         let l = gtk::Label::new(Some(text));
-        l.add_css_class("dim-label");
-        l.set_xalign(if *expand { 0.0 } else { 1.0 });
-        if *expand {
-            l.set_hexpand(true);
-            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        } else {
-            l.set_width_chars(10);
-        }
-        h.append(&l);
-    }
-    row.set_child(Some(&h));
-    row
-}
-
-fn data_row(cols: &[(impl AsRef<str>, bool)]) -> gtk::ListBoxRow {
-    let row = gtk::ListBoxRow::new();
-    row.set_activatable(false);
-    let h = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    h.set_margin_start(8);
-    h.set_margin_end(8);
-    h.set_margin_top(4);
-    h.set_margin_bottom(4);
-    for (text, expand) in cols {
-        let l = gtk::Label::new(Some(text.as_ref()));
-        l.set_xalign(if *expand { 0.0 } else { 1.0 });
-        if *expand {
-            l.set_hexpand(true);
-            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            l.set_wrap(true);
-            l.set_max_width_chars(48);
-        } else {
-            l.set_width_chars(10);
+        if header {
             l.add_css_class("dim-label");
+        }
+        if *expand {
+            l.set_xalign(0.0);
+            l.set_hexpand(true);
+            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            if !header {
+                l.set_wrap(true);
+                l.set_max_width_chars(48);
+            }
+        } else {
+            l.set_xalign(1.0);
+            if *width > 0 {
+                l.set_width_chars(*width);
+            }
+            if !header {
+                l.add_css_class("dim-label");
+            }
+            if let Some(g) = groups.get(group_i) {
+                g.add_widget(&l);
+            }
+            group_i += 1;
         }
         h.append(&l);
     }

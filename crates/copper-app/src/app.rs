@@ -1,12 +1,11 @@
-//! The application: one `adw::Application` (`com.copperbrowser.Copper`), one
-//! window. A second `copper example.com` hands its addresses to the running
+//! The application: one `adw::Application` (`com.alison.ASX`), one window.
+//! A second `asx-satellite example.com` hands its addresses to the running
 //! one. Scripted runs (`--screenshot`, `--selftest-ui`) and test worlds
-//! (`COPPER_WORLD`) never join a running Copper.
+//! (`COPPER_WORLD`) never join a running Satellite.
 //!
-//! `copper://cloud/join?code=…` (the instance's Open in Copper, the
-//! desktop's `x-scheme-handler/copper`) never opens as a tab: it opens
+//! `copper://cloud/join?code=…` (legacy scheme) never opens as a tab: it opens
 //! Settings › Cloud with the code ([`crate::cloud::open_join`]), whether it
-//! came on this command line, from a second `copper`, or through
+//! came on this command line, from a second process, or through
 //! `GApplication.Open`.
 
 use crate::control;

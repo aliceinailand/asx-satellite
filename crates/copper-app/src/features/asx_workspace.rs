@@ -132,21 +132,39 @@ pub fn register(shell: &Shell) {
 
 /// Autosave, clear current-container tabs, open one blank tab.
 fn new_session(shell: &Shell) {
-    asx_safety::snapshot_now(shell);
-    let n = shell.clear_tabs();
-    // Always land on a blank tab so the container has a place to start.
-    shell.open(
-        "about:blank",
-        crate::shell::OpenTab {
-            foreground: true,
-            ..Default::default()
+    let n = shell.clearable_tabs().len();
+    let body = if n == 0 {
+        "Saves a crash-recovery snapshot of this container, then opens one blank tab. No loose tabs to close right now. Pins and Saved rows stay."
+            .to_string()
+    } else {
+        format!(
+            "Saves a crash-recovery snapshot, then closes {n} loose tab{} in this container (not pinned, Saved, grouped, blank, canvases, or agent tabs). Opens one blank tab. You can Undo the closed tabs for about 6 seconds.",
+            if n == 1 { "" } else { "s" }
+        )
+    };
+    crate::features::settings::confirm(
+        shell,
+        "Start a fresh container view?",
+        &body,
+        "Clear & New Tab",
+        |s| {
+            asx_safety::snapshot_now(s);
+            let closed = s.clear_tabs();
+            // Always land on a blank tab so the container has a place to start.
+            s.open(
+                "about:blank",
+                crate::shell::OpenTab {
+                    foreground: true,
+                    ..Default::default()
+                },
+            );
+            if closed > 0 {
+                s.ui().cleared_toast(closed);
+            } else {
+                s.toast("Container ready");
+            }
         },
     );
-    if n > 0 {
-        shell.ui().cleared_toast(n);
-    } else {
-        shell.toast("Container cleared");
-    }
 }
 
 fn establish_group_active(shell: &Shell) {
@@ -387,11 +405,7 @@ pub fn workspace_strip(shell: &Shell) -> gtk::Box {
         "Zoom In",
         "win.zoom-in",
     ));
-    row.append(&action_icon(
-        "audio-volume-high-symbolic",
-        "Read to Me",
-        "win.read-to-me",
-    ));
+    row.append(&crate::features::asx_tts::tts_button(shell));
     if asx_safety::feature_on(shell, keys::FEATURE_INCOGNITO) {
         row.append(&crate::features::asx_safety::incognito_foot_button(shell));
     }

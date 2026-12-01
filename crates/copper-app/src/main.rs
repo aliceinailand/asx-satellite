@@ -1,10 +1,9 @@
-//! Copper for Linux: the GTK4 / libadwaita browser shell (binary `copper`).
+//! ASX Satellite: the GTK4 / libadwaita browser shell (binary `asx-satellite`).
 //!
-//! `copper --mcp-stdio` (the stdio bridge), `copper <verb>` /
-//! `copper --cli <verb>` (the agent command line), `copper cloud …` and
-//! `copper botpass …` (pairing with no window) are answered here without a
-//! display; everything else is the browser (`copper_app::main`, which also prints
-//! `copper --version` before GTK starts).
+//! `asx-satellite --mcp-stdio` (the stdio bridge), CLI verbs, cloud pairing,
+//! and botpass are answered here without a display; everything else is the
+//! browser (`copper_app::main`, which also prints `--version` before GTK starts).
+//! Internal crate names remain `copper_*` (engine lineage); the product face is ASX.
 
 use std::process::ExitCode;
 

@@ -1,105 +1,570 @@
-//! Read to Me — offline TTS via `espeak-ng` (system binary).
+//! Read to Me — offline TTS with selection gate + play/pause/resume/stop.
 //!
-//! One reading at a time. Cap 10_000 chars. No new crates.
+//! Backends (first found wins): `piper` (neural, natural) → `espeak-ng` →
+//! `spd-say`. One speaker icon: left-click toggles play/pause/resume;
+//! right-click stops and clears position. Requires a page text selection
+//! (modal if none). Settings › General › "Resume after pause" (default ON).
 
 use crate::actions::{Command, register_action, register_command};
 use crate::shell::{GtkShell, Shell};
+use copper_core::settings::keys;
 use copper_engine::{PageView, World};
+use gtk4 as gtk;
+use gtk4::gio;
 use gtk4::prelude::*;
-use std::cell::RefCell;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Child, Command as ProcCommand, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
-const MAX_CHARS: usize = 10_000;
+const MAX_CHARS: usize = 5_000;
+/// Approx speaking rate for pause offset estimate when chunking is mid-flight.
+const CHARS_PER_SEC: f64 = 14.0;
 
-const EXTRACT_JS: &str = r#"(function(){
-  let el = document.querySelector('article');
-  if (!el) {
-    let best = null, bestScore = 0;
-    document.querySelectorAll('div, section, main').forEach(function(d){
-      var text = d.innerText || '';
-      var links = d.querySelectorAll('a').length;
-      var score = text.length / Math.max(links, 1);
-      if (text.length > 500 && score > bestScore) { bestScore = score; best = d; }
-    });
-    el = best || document.body;
-  }
-  var t = el ? (el.innerText || '') : '';
+const SELECTION_JS: &str = r#"(function(){
+  var sel = window.getSelection();
+  var t = sel ? (sel.toString() || '') : '';
   return t.replace(/\s+/g, ' ').trim();
 })()"#;
 
-thread_local! {
-    static CHILD: RefCell<Option<Child>> = const { RefCell::new(None) };
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Backend {
+    Piper,
+    EspeakNg,
+    SpdSay,
 }
 
-fn espeak_available() -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TtsState {
+    Idle,
+    Playing,
+    Paused,
+}
+
+struct Session {
+    text: String,
+    /// Char offset into `text` where the next utterance should begin.
+    offset: usize,
+    started_at: Instant,
+    child: Option<Child>,
+    generation: u64,
+}
+
+thread_local! {
+    static STATE: Cell<TtsState> = const { Cell::new(TtsState::Idle) };
+    static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    static BUTTONS: RefCell<Vec<glib::WeakRef<gtk::Button>>> = const { RefCell::new(Vec::new()) };
+}
+
+static GEN: AtomicU64 = AtomicU64::new(1);
+
+fn which(bin: &str) -> Option<PathBuf> {
     ProcCommand::new("which")
-        .arg("espeak-ng")
+        .arg(bin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if p.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(p))
+            }
+        })
+}
+
+/// Piper TTS binary (not the gaming `piper` GTK app). Heuristic: `--help`
+/// mentions "onnx" or "voice" or the binary lives under a piper-tts path.
+fn piper_tts() -> Option<PathBuf> {
+    let candidates = ["piper", "piper-tts"];
+    for name in candidates {
+        let Some(path) = which(name) else { continue };
+        let help = ProcCommand::new(&path)
+            .arg("--help")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .ok();
+        let Some(out) = help else { continue };
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+        .to_lowercase();
+        // Gaming device app help mentions "ratbag" / "libratbag"; skip those.
+        if text.contains("ratbag") || text.contains("gaming") {
+            continue;
+        }
+        if text.contains("onnx")
+            || text.contains("voice")
+            || text.contains("piper")
+            || text.contains("wav")
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn piper_model() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("ASX_PIPER_MODEL") {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let candidates = [
+        home.join(".local/share/piper/voices/en_US-lessac-medium.onnx"),
+        home.join(".local/share/asx-satellite/piper/en_US-lessac-medium.onnx"),
+        PathBuf::from("/usr/share/piper/voices/en_US-lessac-medium.onnx"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn pick_backend() -> Option<Backend> {
+    if piper_tts().is_some() && piper_model().is_some() {
+        return Some(Backend::Piper);
+    }
+    if which("espeak-ng").is_some() {
+        return Some(Backend::EspeakNg);
+    }
+    if which("spd-say").is_some() {
+        return Some(Backend::SpdSay);
+    }
+    None
+}
+
+fn resume_preferred(shell: &Shell) -> bool {
+    shell.settings().bool_or(keys::TTS_RESUME_AFTER_PAUSE, true)
+}
+
+fn kill_child(child: &mut Option<Child>) {
+    if let Some(mut c) = child.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    let _ = ProcCommand::new("spd-say")
+        .args(["-C"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .status();
 }
 
-fn kill_current() {
-    CHILD.with(|c| {
-        if let Some(mut child) = c.borrow_mut().take() {
-            let _ = child.kill();
-            let _ = child.wait();
+fn set_state(s: TtsState) {
+    STATE.with(|c| c.set(s));
+    refresh_buttons();
+}
+
+fn current_state() -> TtsState {
+    STATE.with(|c| c.get())
+}
+
+fn refresh_buttons() {
+    let (icon, tip) = match current_state() {
+        TtsState::Idle => (
+            "audio-volume-high-symbolic",
+            "Read to Me — select text, then left-click to play (right-click stops)",
+        ),
+        TtsState::Playing => (
+            "media-playback-pause-symbolic",
+            "Reading… left-click pauses · right-click stops",
+        ),
+        TtsState::Paused => (
+            "media-playback-start-symbolic",
+            "Paused — left-click resumes · right-click stops",
+        ),
+    };
+    BUTTONS.with(|list| {
+        list.borrow_mut().retain(|w| {
+            if let Some(btn) = w.upgrade() {
+                btn.set_icon_name(icon);
+                btn.set_tooltip_text(Some(tip));
+                btn.update_property(&[gtk::accessible::Property::Label(tip)]);
+                true
+            } else {
+                false
+            }
+        });
+    });
+}
+
+fn offer_install(shell: &Shell) {
+    if which("pkexec").is_none() {
+        shell.toast(
+            "Text-to-speech needs espeak-ng (or Piper). Install espeak-ng from your package manager.",
+        );
+        return;
+    }
+    let d = adw::AlertDialog::new(
+        Some("Install text-to-speech?"),
+        Some(
+            "Read to Me needs espeak-ng (robotic but small). For a natural voice later, install Piper TTS separately. Satellite can install espeak-ng now.",
+        ),
+    );
+    d.add_responses(&[("cancel", "Cancel"), ("install", "Install espeak-ng")]);
+    d.set_response_appearance("install", adw::ResponseAppearance::Suggested);
+    d.set_default_response(Some("install"));
+    d.set_close_response("cancel");
+    let weak = shell.downgrade();
+    d.connect_response(None, move |_, r| {
+        if r != "install" {
+            return;
+        }
+        let Some(s) = weak.upgrade() else { return };
+        s.toast("Installing espeak-ng…");
+        let weak = s.downgrade();
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(|| {
+                ProcCommand::new("pkexec")
+                    .args(["apt-get", "install", "-y", "espeak-ng"])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .status()
+            })
+            .await;
+            let Some(s) = weak.upgrade() else { return };
+            match result {
+                Ok(Ok(status)) if status.success() && pick_backend().is_some() => {
+                    s.toast("espeak-ng installed. Select text, then click Read to Me.");
+                }
+                Ok(Ok(_)) => s.toast("Install did not finish. Check network / apt, then retry."),
+                Ok(Err(e)) => s.toast(&format!("Install failed: {e}")),
+                Err(e) => s.toast(&format!("Install failed: {e:?}")),
+            }
+        });
+    });
+    d.present(Some(shell.window()));
+}
+
+fn ask_select_text(shell: &Shell) {
+    let d = adw::AlertDialog::new(
+        Some("Select text to read"),
+        Some(
+            "Highlight the passage you want spoken on the page, then click Read to Me again. This keeps the whole page from being read aloud.",
+        ),
+    );
+    d.add_responses(&[("ok", "OK")]);
+    d.set_default_response(Some("ok"));
+    d.set_close_response("ok");
+    d.present(Some(shell.window()));
+}
+
+fn spawn_stream_backend(backend: Backend, chunk: &str) -> Result<Child, String> {
+    match backend {
+        Backend::EspeakNg => {
+            let mut child = ProcCommand::new("espeak-ng")
+                .args(["-v", "en-us", "-s", "160", "-p", "50"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(chunk.as_bytes());
+            }
+            Ok(child)
+        }
+        Backend::SpdSay => {
+            let mut child = ProcCommand::new("spd-say")
+                .args(["-w", "-e"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(chunk.as_bytes());
+            }
+            Ok(child)
+        }
+        Backend::Piper => Err("piper uses async path".into()),
+    }
+}
+
+fn start_watch(generation: u64) {
+    glib::timeout_add_local(Duration::from_millis(400), move || {
+        let done = SESSION.with(|s| {
+            let mut borrow = s.borrow_mut();
+            let Some(sess) = borrow.as_mut() else {
+                return true;
+            };
+            if sess.generation != generation {
+                return true;
+            }
+            match sess.child.as_mut() {
+                Some(child) => match child.try_wait() {
+                    Ok(Some(_)) => {
+                        sess.child = None;
+                        true
+                    }
+                    Ok(None) => false,
+                    Err(_) => {
+                        sess.child = None;
+                        true
+                    }
+                },
+                None => true,
+            }
+        });
+        if done {
+            if current_state() == TtsState::Playing {
+                SESSION.with(|s| *s.borrow_mut() = None);
+                set_state(TtsState::Idle);
+            }
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
         }
     });
 }
 
-fn speak_text(shell: &Shell, text: &str) {
-    let trimmed = text.trim();
-    if trimmed.chars().count() < 50 {
-        shell.toast("Not enough text to read");
+fn speak_from(shell: &Shell, text: String, offset: usize) {
+    let Some(backend) = pick_backend() else {
+        offer_install(shell);
+        return;
+    };
+    let body: String = text.chars().skip(offset).take(MAX_CHARS).collect();
+    if body.trim().chars().count() < 8 {
+        shell.toast("Not enough text left to read");
+        stop_hard();
         return;
     }
-    if !espeak_available() {
-        shell.toast("Text-to-speech requires espeak-ng. Install: sudo apt install espeak-ng");
+
+    SESSION.with(|s| {
+        if let Some(mut sess) = s.borrow_mut().take() {
+            kill_child(&mut sess.child);
+        }
+    });
+
+    let generation = GEN.fetch_add(1, Ordering::Relaxed) + 1;
+
+    if backend == Backend::Piper {
+        let weak = shell.downgrade();
+        let text_c = text.clone();
+        let body_c = body.clone();
+        shell.toast("Synthesizing… (Piper)");
+        set_state(TtsState::Playing);
+        SESSION.with(|s| {
+            *s.borrow_mut() = Some(Session {
+                text: text_c,
+                offset,
+                started_at: Instant::now(),
+                child: None,
+                generation,
+            });
+        });
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || {
+                let bin = piper_tts().ok_or_else(|| "piper missing".to_string())?;
+                let model = piper_model().ok_or_else(|| "piper model missing".to_string())?;
+                let wav = std::env::temp_dir().join(format!("asx-tts-{}.wav", std::process::id()));
+                let mut synth = ProcCommand::new(bin)
+                    .args([
+                        "--model",
+                        model.to_str().unwrap_or(""),
+                        "--output_file",
+                        wav.to_str().unwrap_or(""),
+                    ])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+                if let Some(mut stdin) = synth.stdin.take() {
+                    let _ = stdin.write_all(body_c.as_bytes());
+                }
+                let status = synth.wait().map_err(|e| e.to_string())?;
+                if !status.success() {
+                    let _ = std::fs::remove_file(&wav);
+                    return Err("piper synthesis failed".to_string());
+                }
+                Ok(wav)
+            })
+            .await;
+            let Some(s) = weak.upgrade() else { return };
+            let still = SESSION.with(|sess| {
+                sess.borrow()
+                    .as_ref()
+                    .map(|x| x.generation == generation)
+                    .unwrap_or(false)
+            });
+            if !still || current_state() != TtsState::Playing {
+                if let Ok(Ok(wav)) = &result {
+                    let _ = std::fs::remove_file(wav);
+                }
+                return;
+            }
+            match result {
+                Ok(Ok(wav)) => {
+                    match ProcCommand::new("aplay")
+                        .args(["-q", wav.to_str().unwrap_or("")])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    {
+                        Ok(play) => {
+                            SESSION.with(|sess| {
+                                if let Some(x) = sess.borrow_mut().as_mut() {
+                                    if x.generation == generation {
+                                        x.child = Some(play);
+                                        x.started_at = Instant::now();
+                                    }
+                                }
+                            });
+                            s.toast("Reading… (Piper)");
+                            start_watch(generation);
+                            let wav_clean = wav;
+                            glib::timeout_add_local_once(Duration::from_secs(180), move || {
+                                let _ = std::fs::remove_file(&wav_clean);
+                            });
+                        }
+                        Err(e) => {
+                            let _ = std::fs::remove_file(&wav);
+                            s.toast(&format!("Playback failed: {e}"));
+                            stop_hard();
+                        }
+                    }
+                }
+                Ok(Err(e)) => {
+                    s.toast(&format!("Piper failed: {e} — falling back"));
+                    if which("espeak-ng").is_some() {
+                        speak_from_stream(&s, text, offset, Backend::EspeakNg);
+                    } else {
+                        stop_hard();
+                    }
+                }
+                Err(e) => {
+                    s.toast(&format!("Piper failed: {e:?} — falling back"));
+                    if which("espeak-ng").is_some() {
+                        speak_from_stream(&s, text, offset, Backend::EspeakNg);
+                    } else {
+                        stop_hard();
+                    }
+                }
+            }
+        });
         return;
     }
-    kill_current();
-    let mut body: String = trimmed.chars().take(MAX_CHARS).collect();
-    // espeak-ng is happier with fewer newlines.
-    body = body.replace('\n', " ");
-    let mut child = match ProcCommand::new("espeak-ng")
-        .args(["-v", "en-us", "-s", "160", "-p", "50"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
+
+    speak_from_stream(shell, text, offset, backend);
+}
+
+fn speak_from_stream(shell: &Shell, text: String, offset: usize, backend: Backend) {
+    let body: String = text.chars().skip(offset).take(MAX_CHARS).collect();
+    let generation = GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    let child = match spawn_stream_backend(backend, &body) {
         Ok(c) => c,
         Err(e) => {
-            shell.toast(&format!("espeak-ng failed: {e}"));
+            shell.toast(&format!("Speech failed: {e}"));
+            stop_hard();
             return;
         }
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(body.as_bytes());
-    }
-    CHILD.with(|c| {
-        *c.borrow_mut() = Some(child);
+    SESSION.with(|s| {
+        *s.borrow_mut() = Some(Session {
+            text,
+            offset,
+            started_at: Instant::now(),
+            child: Some(child),
+            generation,
+        });
     });
-    let more = trimmed.chars().count() > MAX_CHARS;
-    if more {
-        shell.toast("Reading first portion");
-    } else {
-        shell.toast("Reading…");
+    set_state(TtsState::Playing);
+    let via = match backend {
+        Backend::Piper => "Piper",
+        Backend::EspeakNg => "espeak-ng",
+        Backend::SpdSay => "Speech Dispatcher",
+    };
+    shell.toast(&format!("Reading… ({via})"));
+    start_watch(generation);
+}
+
+fn estimate_offset(sess: &Session) -> usize {
+    let elapsed = sess.started_at.elapsed().as_secs_f64();
+    let advanced = (elapsed * CHARS_PER_SEC) as usize;
+    (sess.offset + advanced).min(sess.text.chars().count())
+}
+
+fn pause(shell: &Shell) {
+    if current_state() != TtsState::Playing {
+        return;
+    }
+    SESSION.with(|s| {
+        if let Some(sess) = s.borrow_mut().as_mut() {
+            let next = estimate_offset(sess);
+            sess.offset = next;
+            kill_child(&mut sess.child);
+        }
+    });
+    set_state(TtsState::Paused);
+    shell.toast("Paused");
+}
+
+fn resume(shell: &Shell) {
+    if current_state() != TtsState::Paused {
+        return;
+    }
+    let (text, offset) = SESSION.with(|s| {
+        s.borrow()
+            .as_ref()
+            .map(|sess| (sess.text.clone(), sess.offset))
+            .unwrap_or_default()
+    });
+    if text.is_empty() {
+        set_state(TtsState::Idle);
+        shell.toast("Nothing to resume — select text and play again");
+        return;
+    }
+    let start = if resume_preferred(shell) { offset } else { 0 };
+    speak_from(shell, text, start);
+}
+
+fn stop_hard() {
+    SESSION.with(|s| {
+        if let Some(mut sess) = s.borrow_mut().take() {
+            kill_child(&mut sess.child);
+        }
+    });
+    set_state(TtsState::Idle);
+}
+
+fn stop_reading(shell: &Shell) {
+    if current_state() == TtsState::Idle {
+        return;
+    }
+    stop_hard();
+    shell.toast("Stopped");
+}
+
+fn primary_click(shell: &Shell) {
+    match current_state() {
+        TtsState::Playing => pause(shell),
+        TtsState::Paused => resume(shell),
+        TtsState::Idle => begin_from_selection(shell),
     }
 }
 
-fn read_active(shell: &Shell) {
+fn begin_from_selection(shell: &Shell) {
     let Some(page) = shell.active_page() else {
         shell.toast("No active tab");
         return;
     };
+    if pick_backend().is_none() {
+        offer_install(shell);
+        return;
+    }
     let weak = shell.downgrade();
     glib::spawn_future_local(async move {
-        let text = match page.eval(EXTRACT_JS, &World::Page).await {
+        let text = match page.eval(SELECTION_JS, &World::Page).await {
             Ok(v) => v.as_str().unwrap_or("").to_string(),
             Err(e) => {
                 if let Some(s) = weak.upgrade() {
@@ -109,17 +574,71 @@ fn read_active(shell: &Shell) {
             }
         };
         let Some(s) = weak.upgrade() else { return };
-        speak_text(&s, &text);
+        let trimmed = text.trim().to_string();
+        if trimmed.chars().count() < 8 {
+            ask_select_text(&s);
+            return;
+        }
+        if trimmed.chars().count() > MAX_CHARS {
+            s.toast(&format!(
+                "Selection truncated to {MAX_CHARS} characters for audio"
+            ));
+        }
+        speak_from(&s, trimmed, 0);
     });
 }
 
-fn stop_reading(shell: &Shell) {
-    kill_current();
-    shell.toast("Stopped");
+/// Toolbar speaker button: left = toggle, right = stop.
+pub fn tts_button(shell: &Shell) -> gtk::Button {
+    let btn = gtk::Button::from_icon_name("audio-volume-high-symbolic");
+    btn.add_css_class("foot-button");
+    btn.add_css_class("flat");
+    btn.set_valign(gtk::Align::Center);
+    btn.set_tooltip_text(Some(
+        "Read to Me — select text, then left-click to play (right-click stops)",
+    ));
+    btn.update_property(&[gtk::accessible::Property::Label("Read to Me")]);
+
+    let weak = shell.downgrade();
+    let primary = gtk::GestureClick::new();
+    primary.set_button(1);
+    primary.connect_pressed(move |_, _, _, _| {
+        if let Some(s) = weak.upgrade() {
+            primary_click(&s);
+        }
+    });
+    btn.add_controller(primary);
+
+    let weak = shell.downgrade();
+    let secondary = gtk::GestureClick::new();
+    secondary.set_button(3);
+    secondary.connect_pressed(move |g, _, _, _| {
+        g.set_state(gtk::EventSequenceState::Claimed);
+        if let Some(s) = weak.upgrade() {
+            stop_reading(&s);
+        }
+    });
+    btn.add_controller(secondary);
+
+    // Long-press = stop (touch / trackpad).
+    let weak = shell.downgrade();
+    let long = gtk::GestureLongPress::new();
+    long.connect_pressed(move |_, _, _| {
+        if let Some(s) = weak.upgrade() {
+            stop_reading(&s);
+        }
+    });
+    btn.add_controller(long);
+
+    BUTTONS.with(|list| {
+        list.borrow_mut().push(btn.downgrade());
+    });
+    refresh_buttons();
+    btn
 }
 
 pub fn register(shell: &Shell) {
-    register_action(shell, "read-to-me", &["<Control><Alt>s"], read_active);
+    register_action(shell, "read-to-me", &["<Control><Alt>s"], primary_click);
     register_action(shell, "stop-reading", &[], stop_reading);
     register_command(
         shell,
@@ -127,7 +646,7 @@ pub fn register(shell: &Shell) {
             "read-to-me",
             "Read to Me",
             "audio-volume-high-symbolic",
-            read_active,
+            primary_click,
         )
         .shortcut("Ctrl+Alt+S"),
     );
@@ -141,7 +660,7 @@ pub fn register(shell: &Shell) {
         ),
     );
     shell.window().connect_close_request(|_| {
-        kill_current();
+        stop_hard();
         glib::Propagation::Proceed
     });
 }

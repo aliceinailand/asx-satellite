@@ -47,9 +47,9 @@ impl Mode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Ask => "Ask",
-            Mode::Always => "Always",
-            Mode::Never => "Never",
+            Mode::Ask => "Ask before submit",
+            Mode::Always => "Automatically submit crash debug reports",
+            Mode::Never => "Never submit",
         }
     }
 

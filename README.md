@@ -73,8 +73,10 @@ drive it through the same MCP tools.
 ## What it doesn't do
 
 - No telemetry, no analytics. Crash reports are saved locally only and never
-  sent unless you explicitly submit them (Settings → Privacy → Crash reports,
-  or the next-launch consent dialog). Optional maintainer token:
+  sent unless you click **Submit** (or enable **Automatically submit crash
+  debug reports** in Settings → Privacy). Submit posts to
+  `aliceinailand/asx-satellite` issues via token file, `gh`, or a pre-filled
+  browser new-issue form — no copy/paste. Optional token:
   `~/.config/asx-satellite/github-token`. The only other things that leave
   the computer are the pages you ask for, their icons, and a check every six
   hours for a newer version.

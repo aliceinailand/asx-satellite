@@ -5,6 +5,16 @@ release dates.
 
 ## Unreleased
 
+## ASX Satellite face 0.8.11 — 2026-12-01
+
+### Fixed
+
+- **Crash report Submit finishes the flow.** Consent and the crash viewer
+  use a **Submit** button (not copy/paste). Submit posts to
+  `aliceinailand/asx-satellite` issues via `github-token`, then `gh`, then a
+  pre-filled browser `issues/new` URL. Settings → Privacy → Crash debug
+  reports includes **Automatically submit crash debug reports**.
+
 ## 0.6.4 — 2026-11-17
 
 Agents never see a secret Copper filled.
