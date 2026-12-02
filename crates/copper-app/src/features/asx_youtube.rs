@@ -123,28 +123,29 @@ fn seek_relative(shell: &Shell, seconds: i32) {
 }
 
 fn next_short(shell: &Shell) {
-    // querySelector takes one selector string (comma-separated), not varargs.
+    // Prefer injected asxSkipShort (wheel fallback); else inline scroll.
     run_on_active(
         shell,
         r#"(function(){
-  const feed = document.querySelector(
-    '#shorts-container, [class*="shorts-feed"], ytd-reel-video-renderer, #contents'
-  );
-  if (feed) {
-    const before = document.querySelector('video');
-    feed.scrollBy({ top: window.innerHeight, behavior: 'instant' });
-    setTimeout(() => {
-      const after = document.querySelector('video');
-      if (before && after && before === after) {
-        after.dispatchEvent(new WheelEvent('wheel', { deltaY: 500, bubbles: true }));
-      }
-    }, 400);
+  if (typeof window.asxSkipShort === 'function') {
+    window.asxSkipShort();
     return;
   }
-  const v = document.querySelector('video');
-  if (v) {
-    v.dispatchEvent(new WheelEvent('wheel', { deltaY: 500, bubbles: true }));
+  const feed = document.querySelector(
+    '#shorts-container, [class*="shorts-feed"], [role="feed"], ytd-reel-video-renderer, #contents'
+  );
+  const before = document.querySelector('video');
+  if (feed) {
+    feed.scrollBy({ top: window.innerHeight, behavior: 'instant' });
   }
+  setTimeout(() => {
+    const after = document.querySelector('video');
+    if (!before || !after || before === after) {
+      (after || before || document.body).dispatchEvent(
+        new WheelEvent('wheel', { deltaY: 800, bubbles: true, cancelable: true })
+      );
+    }
+  }, 350);
 })()"#,
     );
 }
@@ -191,6 +192,15 @@ pub fn dress(_shell: &Shell, page: &WebKitPage) {
         return;
     };
 
+    // Cross-origin Shorts iframes need gesture=false in settings AND
+    // WebsitePolicies::Allow on the navigation (Brave FIX 1).
+    if let Some(settings) = webkit6::prelude::WebViewExt::settings(view) {
+        if !asx_a11y::autoplay_blocked() {
+            settings.set_media_playback_requires_user_gesture(false);
+        }
+        settings.set_media_playback_allows_inline(true);
+    }
+
     view.connect_decide_policy(move |_view, decision, kind| {
         if kind != PolicyDecisionType::NavigationAction {
             return false;
@@ -222,44 +232,169 @@ pub fn dress(_shell: &Shell, page: &WebKitPage) {
         true
     });
 
-    if needs_shorts_js_workaround() {
-        let script = UserScript::new(SHORTS_FORCE_PLAY_JS)
-            .at(InjectionTime::DocumentEnd)
-            .frames(Frames::All);
-        let _ = page.add_user_script(&script);
-    }
+    // Always inject Shorts helper (next/stuck/ended). The heavier remount
+    // path is gated inside JS when WebKit < 2.54 or when a Short is stuck.
+    let script = UserScript::new(SHORTS_FORCE_PLAY_JS)
+        .at(InjectionTime::DocumentEnd)
+        .frames(Frames::All);
+    let _ = page.add_user_script(&script);
 }
 
-/// Force-play visible Shorts + reload stuck play clicks. Scoped to Shorts
-/// selectors / readyState===0 so regular videos are untouched.
+/// Shorts feed helper: force-play, remount black-while-playing (bug 320588),
+/// nudge advance when `ended` never fires, expose `asxSkipShort`.
 const SHORTS_FORCE_PLAY_JS: &str = r#"(function(){
   if (window.__asxShortsFix) return;
   window.__asxShortsFix = true;
 
+  function onShortsPage() {
+    try {
+      if (/\/shorts\//i.test(location.pathname)) return true;
+    } catch (_) {}
+    return !!document.querySelector(
+      'ytd-shorts, ytd-reel-video-renderer, ytd-reel-watch-model, [is-shorts]'
+    );
+  }
+
   function isShortsHost(el) {
+    if (onShortsPage()) return true;
     return !!(el && el.closest && el.closest(
-      'ytd-reel-video-renderer, ytd-reel-watch-model, ytd-shorts, [is-shorts], [class*="shorts"]'
+      'ytd-reel-video-renderer, ytd-reel-watch-model, ytd-shorts, ytd-rich-item-renderer, [is-shorts], [class*="shorts"]'
     ));
+  }
+
+  function inViewport(v) {
+    const rect = v.getBoundingClientRect();
+    return rect.top < window.innerHeight && rect.bottom > 0
+      && rect.height > 40 && rect.width > 40;
+  }
+
+  function remount(v) {
+    const src = v.currentSrc || v.src;
+    if (!src) return;
+    const t = v.currentTime || 0;
+    try {
+      v.pause();
+    } catch (_) {}
+    v.removeAttribute('src');
+    v.src = src;
+    v.load();
+    v.muted = true;
+    const resume = () => {
+      try { if (t > 0.25) v.currentTime = t; } catch (_) {}
+      v.play().catch(() => {});
+    };
+    v.addEventListener('loadeddata', resume, { once: true });
+    setTimeout(resume, 400);
+  }
+
+  function advanceShort() {
+    if (typeof window.asxSkipShort === 'function') {
+      window.asxSkipShort();
+      return;
+    }
+    const feed = document.querySelector(
+      '#shorts-container, [class*="shorts-feed"], [role="feed"], #contents'
+    );
+    const before = document.querySelector('video');
+    if (feed) feed.scrollBy({ top: window.innerHeight, behavior: 'instant' });
+    setTimeout(() => {
+      const after = document.querySelector('video');
+      if (!before || !after || before === after) {
+        (after || before || document.body).dispatchEvent(
+          new WheelEvent('wheel', { deltaY: 800, bubbles: true, cancelable: true })
+        );
+      }
+    }, 350);
+  }
+
+  window.asxSkipShort = function() {
+    const feed = document.querySelector(
+      '#shorts-container, [class*="shorts-feed"], [role="feed"], ytd-reel-video-renderer, #contents'
+    );
+    const before = document.querySelector('video');
+    if (feed) {
+      feed.scrollBy({ top: window.innerHeight, behavior: 'instant' });
+    }
+    setTimeout(() => {
+      const after = document.querySelector('video');
+      if (!before || !after || before === after) {
+        (after || before || document.body).dispatchEvent(
+          new WheelEvent('wheel', { deltaY: 800, bubbles: true, cancelable: true })
+        );
+      }
+    }, 350);
+  };
+
+  function wireAdvance(v) {
+    if (v.__asxAdvanceWired) return;
+    v.__asxAdvanceWired = true;
+    v.addEventListener('ended', () => {
+      if (!isShortsHost(v) || !inViewport(v)) return;
+      // Let YouTube handle first; if still same video shortly, nudge.
+      const before = v;
+      setTimeout(() => {
+        const cur = document.querySelector('video');
+        if (cur === before && (cur.ended || cur.paused)) advanceShort();
+      }, 500);
+    });
+    v.addEventListener('timeupdate', () => {
+      if (!isShortsHost(v) || !inViewport(v)) return;
+      if (!v.duration || !isFinite(v.duration) || v.duration < 1) return;
+      // GStreamer sometimes never fires ended near the tail.
+      if (v.currentTime >= v.duration - 0.35 && !v.__asxNearEnd) {
+        v.__asxNearEnd = true;
+        setTimeout(() => {
+          if (!isShortsHost(v) || !inViewport(v)) { v.__asxNearEnd = false; return; }
+          if (v.ended || v.paused || v.currentTime >= v.duration - 0.1) {
+            const still = document.querySelector('video');
+            if (still === v) advanceShort();
+          }
+          v.__asxNearEnd = false;
+        }, 600);
+      }
+      if (v.currentTime < v.duration * 0.5) v.__asxNearEnd = false;
+    });
   }
 
   let lastCheck = 0;
   function forcePlayVisibleVideos() {
     const now = Date.now();
-    if (now - lastCheck < 800) return;
+    if (now - lastCheck < 700) return;
     lastCheck = now;
     const videos = document.querySelectorAll('video');
     for (const v of videos) {
       if (!isShortsHost(v)) continue;
-      const rect = v.getBoundingClientRect();
-      const inViewport = rect.top < window.innerHeight && rect.bottom > 0
-        && rect.height > 40 && rect.width > 40;
-      if (!inViewport) continue;
-      if (!(v.paused || v.ended)) continue;
-      const tryPlay = () => v.play().catch(() => {
+      if (!inViewport(v)) continue;
+      wireAdvance(v);
+
+      // Black-while-"playing": audio/clock moves but no video layer (320588).
+      if (!v.paused && !v.ended) {
+        const t = v.currentTime;
+        const noLayer = (v.videoWidth === 0 && v.readyState >= 2) || v.error;
+        const frozen = (typeof v.__asxLastT === 'number') && t === v.__asxLastT && t > 0.2;
+        v.__asxLastT = t;
+        if (noLayer) {
+          remount(v);
+          continue;
+        }
+        if (frozen) {
+          v.__asxStuck = (v.__asxStuck || 0) + 1;
+          if (v.__asxStuck >= 3) {
+            v.__asxStuck = 0;
+            remount(v);
+          }
+        } else {
+          v.__asxStuck = 0;
+        }
+        continue;
+      }
+
+      // Paused / ended in view → try play (mute retry for autoplay gate).
+      if (v.ended) continue;
+      v.play().catch(() => {
         v.muted = true;
         v.play().catch(() => {});
       });
-      tryPlay();
     }
   }
 
@@ -272,19 +407,24 @@ const SHORTS_FORCE_PLAY_JS: &str = r#"(function(){
       scrollTicking = false;
     });
   }, { passive: true });
-  setInterval(forcePlayVisibleVideos, 2000);
+  // Shorts often scroll an inner container, not window.
+  document.addEventListener('scroll', () => {
+    if (scrollTicking) return;
+    scrollTicking = true;
+    requestAnimationFrame(() => {
+      forcePlayVisibleVideos();
+      scrollTicking = false;
+    });
+  }, { passive: true, capture: true });
+  setInterval(forcePlayVisibleVideos, 1500);
 
+  // Stuck play button: readyState 0 / error → remount on click.
   document.addEventListener('click', (e) => {
     const video = e.target && e.target.closest ? e.target.closest('video') : null;
     if (!video || !isShortsHost(video)) return;
-    if (video.readyState !== 0 && !video.error) return;
+    if (video.readyState !== 0 && !video.error && video.videoWidth > 0) return;
     e.preventDefault();
     e.stopPropagation();
-    const src = video.currentSrc || video.src;
-    if (!src) return;
-    video.src = src;
-    video.load();
-    video.muted = true;
-    video.play().catch(() => {});
+    remount(video);
   }, true);
 })();"#;
