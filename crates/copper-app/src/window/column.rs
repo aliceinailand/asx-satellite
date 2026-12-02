@@ -248,8 +248,8 @@ impl Column {
         widget.append(&body_handle);
 
         // Foot: status left (scorpion + VPN + name); container tools
-        // (Container Note, Search) then engagement (door | reopen | menu).
-        // Tab tools (Notes / Zoom / Read / Incognito) live on the top strip.
+        // (Container Note, Search); a11y + TTS (also on Top strip when
+        // tabs.position=top); then engagement (door | reopen | menu).
         let foot = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         foot.add_css_class("column-foot");
         let active_ind = crate::features::asx_connectivity::active_mark(shell);
@@ -299,6 +299,9 @@ impl Column {
                 "win.search-all-tabs",
             ));
         }
+        // Left/Right tab layouts hide the Top strip — keep Aa + Read to Me here.
+        foot.append(&crate::features::asx_a11y::a11y_button(shell));
+        foot.append(&crate::features::asx_tts::tts_button(shell));
         foot.append(&crate::features::door(shell));
         let reopen = gtk::Button::from_icon_name("edit-undo-symbolic");
         reopen.add_css_class("foot-button");
