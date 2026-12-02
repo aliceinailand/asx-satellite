@@ -398,6 +398,7 @@ pub fn workspace_strip(shell: &Shell) -> gtk::Box {
             "win.toggle-star",
         ));
     }
+    row.append(&crate::features::asx_youtube::media_strip(shell));
     row.append(&action_icon(
         "zoom-out-symbolic",
         "Zoom Out",

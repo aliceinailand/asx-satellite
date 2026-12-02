@@ -12,11 +12,16 @@
 //!    #320588). This machine ships 2.52.x.
 //!
 //! Respects Accessibility → "Block autoplay" (`asx_a11y::autoplay_off`).
+//!
+//! Strip media controls (Brave): Back 5s / Skip to end / Next Short — operate
+//! on the active page `<video>` via `page.eval` (works on watch + Shorts).
 
+use crate::actions::register_action;
 use crate::features::asx_a11y;
 use crate::shell::Shell;
-use copper_engine::{Frames, InjectionTime, PageView, UserScript};
+use copper_engine::{Frames, InjectionTime, PageView, UserScript, World};
 use copper_engine_webkitgtk::WebKitPage;
+use gtk4 as gtk;
 use gtk4::prelude::*;
 use std::sync::Once;
 use webkit6::prelude::*;
@@ -56,7 +61,7 @@ fn autoplay_for_uri(uri: &str) -> AutoplayPolicy {
     }
 }
 
-pub fn register(_shell: &Shell) {
+pub fn register(shell: &Shell) {
     LOGGED.call_once(|| {
         let (maj, min, mic) = webkit_version();
         let js = if needs_shorts_js_workaround() {
@@ -73,6 +78,109 @@ pub fn register(_shell: &Shell) {
             );
         }
     });
+    register_action(shell, "media-seek-back", &[], |s| seek_relative(s, -5));
+    register_action(shell, "media-skip-end", &[], skip_to_end);
+    register_action(shell, "media-next-short", &[], next_short);
+}
+
+fn run_on_active(shell: &Shell, js: &str) {
+    let Some(page) = shell.active_page() else {
+        shell.toast("No active tab");
+        return;
+    };
+    let weak = shell.downgrade();
+    let script = js.to_string();
+    glib::spawn_future_local(async move {
+        let _ = page.eval(&script, &World::Page).await;
+        let _ = weak; // keep shell alive for the eval
+    });
+}
+
+fn skip_to_end(shell: &Shell) {
+    run_on_active(
+        shell,
+        r#"(function(){
+  const v = document.querySelector('video');
+  if (!v || !v.duration || v.duration === 0) return;
+  v.currentTime = Math.max(0, v.duration - 0.5);
+  v.play().catch(() => {});
+})()"#,
+    );
+}
+
+fn seek_relative(shell: &Shell, seconds: i32) {
+    run_on_active(
+        shell,
+        &format!(
+            r#"(function(){{
+  const v = document.querySelector('video');
+  if (!v) return;
+  const d = (v.duration && isFinite(v.duration)) ? v.duration : 999999;
+  v.currentTime = Math.max(0, Math.min(d, v.currentTime + ({seconds})));
+}})()"#
+        ),
+    );
+}
+
+fn next_short(shell: &Shell) {
+    // querySelector takes one selector string (comma-separated), not varargs.
+    run_on_active(
+        shell,
+        r#"(function(){
+  const feed = document.querySelector(
+    '#shorts-container, [class*="shorts-feed"], ytd-reel-video-renderer, #contents'
+  );
+  if (feed) {
+    const before = document.querySelector('video');
+    feed.scrollBy({ top: window.innerHeight, behavior: 'instant' });
+    setTimeout(() => {
+      const after = document.querySelector('video');
+      if (before && after && before === after) {
+        after.dispatchEvent(new WheelEvent('wheel', { deltaY: 500, bubbles: true }));
+      }
+    }, 400);
+    return;
+  }
+  const v = document.querySelector('video');
+  if (v) {
+    v.dispatchEvent(new WheelEvent('wheel', { deltaY: 500, bubbles: true }));
+  }
+})()"#,
+    );
+}
+
+fn media_btn(icon: &str, tip: &str, action: &str) -> gtk::Button {
+    let b = gtk::Button::from_icon_name(icon);
+    b.add_css_class("foot-button");
+    b.add_css_class("flat");
+    b.set_valign(gtk::Align::Center);
+    b.set_tooltip_text(Some(tip));
+    b.update_property(&[gtk::accessible::Property::Label(tip)]);
+    b.set_action_name(Some(action));
+    b
+}
+
+/// Top / workspace strip: Back 5s · Skip to end · Next Short.
+pub fn media_strip(_shell: &Shell) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    row.add_css_class("asx-media-strip");
+    row.set_valign(gtk::Align::Center);
+    row.append(&media_btn(
+        "media-seek-backward-symbolic",
+        "Back 5s",
+        "win.media-seek-back",
+    ));
+    row.append(&media_btn(
+        "media-skip-forward-symbolic",
+        "Skip to end",
+        "win.media-skip-end",
+    ));
+    row.append(&media_btn(
+        "go-down-symbolic",
+        "Next Short / next video",
+        "win.media-next-short",
+    ));
+    row
 }
 
 /// Wire per-navigation autoplay + optional Shorts JS. Call after ClearURLs
