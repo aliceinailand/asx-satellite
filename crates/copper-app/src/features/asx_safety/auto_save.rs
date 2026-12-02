@@ -327,6 +327,48 @@ fn discard_file() {
     let _ = std::fs::remove_file(legacy_path());
 }
 
+/// True when Copper `session.json` (or equivalent) already put the crash
+/// snapshot's tabs on screen — so a Restore toast would be redundant.
+fn live_covers_pending(shell: &Shell, data: &WorkingSession) -> bool {
+    let b = shell.browser();
+    let mut live = std::collections::HashSet::<String>::new();
+    for space in b.spaces() {
+        for t in b.row(&space.id) {
+            if t.private || t.incognito {
+                continue;
+            }
+            if t.url.is_empty() || t.url == "about:blank" {
+                continue;
+            }
+            live.insert(t.url.clone());
+        }
+    }
+    for t in b.pins() {
+        if t.private || t.incognito {
+            continue;
+        }
+        if t.url.is_empty() || t.url == "about:blank" {
+            continue;
+        }
+        live.insert(t.url.clone());
+    }
+    // Nothing live → session.json empty/failed; toast (or restore) still useful.
+    if live.is_empty() {
+        return false;
+    }
+    let pending: Vec<&str> = data
+        .containers
+        .iter()
+        .flat_map(|c| c.tabs.iter())
+        .filter(|t| !t.url.is_empty() && t.url != "about:blank")
+        .map(|t| t.url.as_str())
+        .collect();
+    if pending.is_empty() {
+        return true;
+    }
+    pending.iter().all(|u| live.contains(*u))
+}
+
 fn restore(shell: &Shell, data: &WorkingSession) {
     use copper_core::OpenOptions;
     let sleep_bg = features::feature_on(shell, keys::FEATURE_HIBERNATION);
@@ -373,7 +415,11 @@ fn restore(shell: &Shell, data: &WorkingSession) {
     shell.toast("Previous session restored");
 }
 
-/// Offer restore when a crash recovery file is fresh (toast with Restore).
+/// Offer restore when a crash recovery file is fresh **and** those tabs are
+/// not already on screen from Copper `session.json` / container autosave.
+///
+/// Always-on remember restores instantly at launch; the toast only matters
+/// when the live session is empty or missing crash-file URLs.
 pub fn maybe_show_restore_bar(shell: &Shell) {
     if !features::feature_on(shell, keys::FEATURE_AUTO_SAVE) {
         return;
@@ -381,6 +427,11 @@ pub fn maybe_show_restore_bar(shell: &Shell) {
     let Some(data) = load_pending() else {
         return;
     };
+    if live_covers_pending(shell, &data) {
+        // Already remembered + restored — crash file is stale noise.
+        discard_file();
+        return;
+    }
     let n_tabs: usize = data.containers.iter().map(|c| c.tabs.len()).sum();
     let n_containers = data.containers.len();
     let pending = std::rc::Rc::new(data);
