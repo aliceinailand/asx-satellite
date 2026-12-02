@@ -42,6 +42,7 @@ pub mod asx_vimium;
 pub mod asx_waf;
 pub mod asx_warp;
 pub mod asx_workspace;
+pub mod asx_youtube;
 pub mod curtain;
 pub mod panels;
 pub mod reader;
@@ -101,6 +102,7 @@ pub fn register(shell: &Shell) {
     asx_vimium::register(shell);
     asx_warp::register(shell);
     asx_waf::register(shell);
+    asx_youtube::register(shell);
     asx_crash_report::register(shell);
     asx_text_panel::register(shell);
     crate::window::tab_rendezvous::start(shell);
@@ -144,6 +146,8 @@ pub fn page_created(shell: &Shell, id: &TabId, page: &WebKitPage) {
     shield::protect(shell, page);
     curtain::dress(shell, id, page);
     asx_clear_urls::dress(shell, page);
+    // After ClearURLs so dirty-URL rewrites win; sets YouTube autoplay policies.
+    asx_youtube::dress(shell, page);
     asx_dark_reader::dress(shell, id, page);
     asx_a11y::dress(shell, id, page);
     asx_speculative::on_page_created(shell, id, page);

@@ -76,6 +76,9 @@ pub(crate) fn enable(settings: &Settings) {
     settings.set_enable_webrtc(true);
     settings.set_enable_media_stream(true);
     settings.set_enable_encrypted_media(true);
+    // Inline media (Shorts / embeds). Autoplay itself is gated per-navigation
+    // via WebsitePolicies in asx_youtube — leave requires-user-gesture alone.
+    settings.set_media_playback_allows_inline(true);
     FEATURES.with(|f| {
         if let Some(feature) = f.get(WEB_AUTHN).filter(|w| usable(w)) {
             settings.set_feature_enabled(feature, true);

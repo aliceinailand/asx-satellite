@@ -306,9 +306,16 @@ impl WebKitPage {
         settings.set_javascript_can_open_windows_automatically(opts.allow_script_popups);
         caps::enable(&settings);
 
+        // Default: muted autoplay OK. YouTube Shorts upgrades to Allow via
+        // asx_youtube decide-policy WebsitePolicies (WebKitGTK ≥ 2.30 gate).
+        let site_policies = webkit6::WebsitePolicies::builder()
+            .autoplay(webkit6::AutoplayPolicy::AllowWithoutSound)
+            .build();
+
         let builder = WebView::builder()
             .user_content_manager(&ucm)
             .settings(&settings)
+            .website_policies(&site_policies)
             .zoom_level(opts.zoom)
             .is_muted(opts.muted)
             .hexpand(true)

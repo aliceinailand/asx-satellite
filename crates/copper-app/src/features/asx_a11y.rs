@@ -250,6 +250,11 @@ fn save_disk(state: &A11yState) {
     }
 }
 
+/// Accessibility "Block autoplay" — YouTube Shorts policy must Deny when on.
+pub fn autoplay_blocked() -> bool {
+    with_state(|s| s.autoplay_off)
+}
+
 fn with_state<R>(f: impl FnOnce(&A11yState) -> R) -> R {
     STATE.with(|s| f(&s.borrow()))
 }
