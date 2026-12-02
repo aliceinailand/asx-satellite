@@ -5,9 +5,10 @@
 //! right-click / long-press (500ms, exclusive+capture) stops. New page
 //! selection while speaking cancels to Idle (Brave.ai pattern). No selection
 //! → speak visible page text; selection present → speak selection only
-//! (Edge / Chrome / macOS pattern). Soft cap [`MAX_CHARS`]. Settings ›
-//! General › voice picker + "Resume after pause". Default Piper voice:
-//! British female `en_GB-cori-medium`.
+//! (Edge / Chrome / macOS pattern). Long text is spoken in lazy
+//! sentence-aware chunks of about [`CHUNK_CHARS`] (one at a time). Hard
+//! cap [`HARD_CAP`]. Settings › General › voice picker + "Resume after
+//! pause". Default Piper voice: British female `en_GB-cori-medium`.
 //!
 //! `GEN` is the Brave `chainId`: bump on stop/new speak so stale child-exit
 //! handlers cannot resurrect Idle→Playing races.
@@ -28,7 +29,10 @@ use std::process::{Child, Command as ProcCommand, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const MAX_CHARS: usize = 5_000;
+/// Target size of one spoken chunk (lazy — only this slice is held for synth).
+const CHUNK_CHARS: usize = 2_000;
+/// Absolute max characters Read to Me will accept from a page/selection.
+const HARD_CAP: usize = 50_000;
 /// Approx speaking rate for pause offset estimate when chunking is mid-flight
 /// at 1.0× speed. Scaled by [`Session::speed`] in [`estimate_offset`].
 const CHARS_PER_SEC: f64 = 14.0;
@@ -194,13 +198,54 @@ enum TtsState {
 
 struct Session {
     text: String,
-    /// Char offset into `text` where the next utterance should begin.
+    /// Char offset into `text` where the current utterance began.
     offset: usize,
+    /// Char offset where the current utterance ends (exclusive). Next chunk
+    /// starts here when the child exits cleanly while still Playing.
+    chunk_end: usize,
     started_at: Instant,
     child: Option<Child>,
     generation: u64,
     /// Speaking rate multiplier active for this utterance (`1.0` = normal).
     speed: f64,
+}
+
+/// Exclusive end index for the next lazy chunk, backed up to a sentence or
+/// word boundary so we do not cut mid-word (Brave chunkGenerator pattern).
+fn chunk_end_at(text: &str, start: usize, target: usize) -> usize {
+    let total = text.chars().count();
+    if start >= total {
+        return start;
+    }
+    let ideal = (start + target).min(total);
+    if ideal >= total {
+        return total;
+    }
+    let slice: String = text.chars().skip(start).take(ideal - start).collect();
+    let min_rel = ((ideal - start) * 3) / 5; // keep ≥60% of the target
+    let mut last_sent: Option<usize> = None;
+    let mut last_space: Option<usize> = None;
+    for (i, c) in slice.chars().enumerate() {
+        if i < min_rel {
+            continue;
+        }
+        if matches!(c, '.' | '!' | '?' | '。' | '\n') {
+            last_sent = Some(i + 1);
+        }
+        if c.is_whitespace() {
+            last_space = Some(i);
+        }
+    }
+    if let Some(rel) = last_sent.or(last_space) {
+        return start + rel;
+    }
+    ideal
+}
+
+fn take_chunk(text: &str, start: usize) -> (String, usize) {
+    let end = chunk_end_at(text, start, CHUNK_CHARS);
+    let body: String = text.chars().skip(start).take(end.saturating_sub(start)).collect();
+    (body, end)
 }
 
 thread_local! {
@@ -767,7 +812,8 @@ fn spawn_stream_backend(backend: Backend, chunk: &str, speed: f64) -> Result<Chi
     }
 }
 
-fn start_watch(generation: u64) {
+fn start_watch(shell: &Shell, generation: u64) {
+    let weak = shell.downgrade();
     glib::timeout_add_local(Duration::from_millis(400), move || {
         let done = SESSION.with(|s| {
             let mut borrow = s.borrow_mut();
@@ -794,6 +840,24 @@ fn start_watch(generation: u64) {
         });
         if done {
             if current_state() == TtsState::Playing {
+                // Lazy next chunk (Brave chunkGenerator): keep fullText, speak
+                // only the next slice. Do not pre-build an array of chunks.
+                let next = SESSION.with(|s| {
+                    s.borrow().as_ref().and_then(|sess| {
+                        let total = sess.text.chars().count();
+                        if sess.chunk_end < total {
+                            Some((sess.text.clone(), sess.chunk_end))
+                        } else {
+                            None
+                        }
+                    })
+                });
+                if let Some((text, offset)) = next {
+                    if let Some(s) = weak.upgrade() {
+                        speak_from(&s, text, offset);
+                        return glib::ControlFlow::Break;
+                    }
+                }
                 SESSION.with(|s| *s.borrow_mut() = None);
                 set_state(TtsState::Idle);
             }
@@ -809,7 +873,7 @@ fn speak_from(shell: &Shell, text: String, offset: usize) {
         offer_install(shell);
         return;
     };
-    let body: String = text.chars().skip(offset).take(MAX_CHARS).collect();
+    let (body, chunk_end) = take_chunk(&text, offset);
     if body.trim().chars().count() < 8 {
         shell.toast("Not enough text left to read");
         stop_hard();
@@ -823,6 +887,7 @@ fn speak_from(shell: &Shell, text: String, offset: usize) {
     });
 
     let generation = GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    let continuing = offset > 0;
 
     if backend == Backend::Piper {
         let weak = shell.downgrade();
@@ -845,12 +910,15 @@ fn speak_from(shell: &Shell, text: String, offset: usize) {
             });
             return;
         }
-        shell.toast(&format!("Synthesizing… (Piper · {voice_id} · {speed:.2}×)"));
+        if !continuing {
+            shell.toast(&format!("Synthesizing… (Piper · {voice_id} · {speed:.2}×)"));
+        }
         set_state(TtsState::Playing);
         SESSION.with(|s| {
             *s.borrow_mut() = Some(Session {
                 text: text_c,
                 offset,
+                chunk_end,
                 started_at: Instant::now(),
                 child: None,
                 generation,
@@ -944,8 +1012,10 @@ fn speak_from(shell: &Shell, text: String, offset: usize) {
                                     }
                                 }
                             });
-                            s.toast("Reading… (Piper)");
-                            start_watch(generation);
+                            if offset == 0 {
+                                s.toast("Reading… (Piper)");
+                            }
+                            start_watch(&s, generation);
                             let spoken = SESSION.with(|sess| {
                                 sess.borrow()
                                     .as_ref()
@@ -990,7 +1060,12 @@ fn speak_from(shell: &Shell, text: String, offset: usize) {
 }
 
 fn speak_from_stream(shell: &Shell, text: String, offset: usize, backend: Backend) {
-    let body: String = text.chars().skip(offset).take(MAX_CHARS).collect();
+    let (body, chunk_end) = take_chunk(&text, offset);
+    if body.trim().chars().count() < 8 {
+        shell.toast("Not enough text left to read");
+        stop_hard();
+        return;
+    }
     let generation = GEN.fetch_add(1, Ordering::Relaxed) + 1;
     let speed = selected_speed(shell);
     let child = match spawn_stream_backend(backend, &body, speed) {
@@ -1006,6 +1081,7 @@ fn speak_from_stream(shell: &Shell, text: String, offset: usize, backend: Backen
         *s.borrow_mut() = Some(Session {
             text,
             offset,
+            chunk_end,
             started_at: Instant::now(),
             child: Some(child),
             generation,
@@ -1018,8 +1094,10 @@ fn speak_from_stream(shell: &Shell, text: String, offset: usize, backend: Backen
         Backend::EspeakNg => "espeak-ng",
         Backend::SpdSay => "Speech Dispatcher",
     };
-    shell.toast(&format!("Reading… ({via} · {speed:.2}×)"));
-    start_watch(generation);
+    if offset == 0 {
+        shell.toast(&format!("Reading… ({via} · {speed:.2}×)"));
+    }
+    start_watch(shell, generation);
     start_selection_watch(shell, generation, spoken);
 }
 
@@ -1087,7 +1165,7 @@ fn resume(shell: &Shell) {
                 .unwrap_or((0, String::new()))
         });
         if generation > 0 {
-            start_watch(generation);
+            start_watch(shell, generation);
             start_selection_watch(shell, generation, spoken);
         }
         shell.toast("Reading…");
@@ -1158,8 +1236,8 @@ fn begin_read(shell: &Shell) {
             }
         };
         let trimmed_sel = selection.trim().to_string();
-        let (source, text) = if trimmed_sel.chars().count() >= 8 {
-            ("Selection", trimmed_sel)
+        let mut text = if trimmed_sel.chars().count() >= 8 {
+            trimmed_sel
         } else {
             let page_text = match page.eval(PAGE_TEXT_JS, &World::Page).await {
                 Ok(v) => v.as_str().unwrap_or("").to_string(),
@@ -1170,17 +1248,16 @@ fn begin_read(shell: &Shell) {
                     return;
                 }
             };
-            ("Page", page_text.trim().to_string())
+            page_text.trim().to_string()
         };
         let Some(s) = weak.upgrade() else { return };
         if text.chars().count() < 8 {
             s.toast("No text on this page to read");
             return;
         }
-        if text.chars().count() > MAX_CHARS {
-            s.toast(&format!(
-                "{source} truncated to {MAX_CHARS} characters for audio"
-            ));
+        if text.chars().count() > HARD_CAP {
+            text = text.chars().take(HARD_CAP).collect();
+            s.toast(&format!("Reading first {HARD_CAP} characters"));
         }
         speak_from(&s, text, 0);
     });
@@ -1303,4 +1380,29 @@ pub fn register(shell: &Shell) {
         stop_hard();
         glib::Propagation::Proceed
     });
+}
+
+#[cfg(test)]
+mod chunk_tests {
+    use super::{chunk_end_at, CHUNK_CHARS};
+
+    #[test]
+    fn backs_up_to_sentence() {
+        let text = format!(
+            "{}End of thought. More words after the break that keep going.",
+            "AAAA ".repeat(100)
+        );
+        let start = 0;
+        let target = text.find('.').unwrap() + 20;
+        let end = chunk_end_at(&text, start, target);
+        let slice: String = text.chars().skip(start).take(end - start).collect();
+        assert!(slice.trim_end().ends_with('.'), "slice={slice:?}");
+        assert!(end < text.chars().count());
+    }
+
+    #[test]
+    fn short_text_is_one_chunk() {
+        let text = "Hello world.";
+        assert_eq!(chunk_end_at(text, 0, CHUNK_CHARS), text.chars().count());
+    }
 }

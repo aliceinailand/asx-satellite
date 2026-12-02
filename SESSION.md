@@ -1,12 +1,12 @@
 # ASX Satellite — Session State
 
 ## Current version
-0.8.37
+0.8.38
 
 ## Shipped this window
-- Pin icon left of Star (Copper toggle) — 0.8.37
-- TTS full-page default (no select modal) — 0.8.36
-- Construct present-keyed toggle — 0.8.35
+- TTS lazy sentence-aware chunks — 0.8.38
+- Pin icon left of Star — 0.8.37
+- TTS full-page default — 0.8.36
 
 ## In progress / next
 1. Multi-agent registry in `agent.json`
