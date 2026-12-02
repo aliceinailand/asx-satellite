@@ -4,7 +4,9 @@
 //! Persist: `~/.config/copper/accessibility.json`.
 //! Screen-reader safety: never `display:none` on semantics; Force ARIA only adds.
 
-use crate::actions::{Command, register_action, register_command};
+use crate::actions::{
+    Command, SettingsPage, register_action, register_command, register_settings_page,
+};
 use crate::features::asx_tts;
 use crate::features::reader;
 use crate::features::settings as settings_ui;
@@ -22,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
-use webkit6::prelude::*;
 
 const FILE: &str = "accessibility.json";
 
@@ -505,25 +507,8 @@ fn reset_all(shell: &Shell) {
     shell.toast("Accessibility reset");
 }
 
-fn present_modal(shell: &Shell) {
-    if let Some(existing) = DIALOG.with(|d| d.borrow().as_ref().and_then(|w| w.upgrade())) {
-        existing.present(Some(shell.window()));
-        return;
-    }
-
-    let dialog = adw::Dialog::new();
-    dialog.set_title("Accessibility");
-    dialog.set_content_width(520);
-    dialog.set_content_height(640);
-
-    let view = adw::ToolbarView::new();
-    let header = adw::HeaderBar::new();
-    header.set_show_end_title_buttons(true);
-    let title = gtk::Label::new(Some("Accessibility"));
-    title.add_css_class("heading");
-    header.set_title_widget(Some(&title));
-    view.add_top_bar(&header);
-
+/// Shared Tier-1 controls for the Aa modal and Settings › Accessibility.
+pub fn preferences_page(shell: &Shell) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::new();
 
     // --- Text & Display ---
@@ -805,6 +790,56 @@ fn present_modal(shell: &Shell) {
     ));
     page.add(&sr);
 
+    // --- Actions (also used by Settings › Accessibility) ---
+    let actions = adw::PreferencesGroup::new();
+    actions.set_title("Actions");
+    let reset_row = adw::ActionRow::new();
+    reset_row.set_title("Reset All");
+    reset_row.set_subtitle("Restore every accessibility control to default");
+    let reset = settings_ui::button("Reset All", false);
+    let weak = shell.downgrade();
+    reset.connect_clicked(move |_| {
+        if let Some(s) = weak.upgrade() {
+            reset_all(&s);
+        }
+    });
+    reset_row.add_suffix(&reset);
+    reset_row.set_activatable_widget(Some(&reset));
+    actions.add(&reset_row);
+
+    let sys_row = adw::ActionRow::new();
+    sys_row.set_title("System Accessibility");
+    sys_row.set_subtitle("Open the desktop accessibility settings");
+    let sys = settings_ui::button("Open…", false);
+    sys.connect_clicked(|_| open_system_a11y());
+    sys_row.add_suffix(&sys);
+    sys_row.set_activatable_widget(Some(&sys));
+    actions.add(&sys_row);
+    page.add(&actions);
+
+    page
+}
+
+fn present_modal(shell: &Shell) {
+    if let Some(existing) = DIALOG.with(|d| d.borrow().as_ref().and_then(|w| w.upgrade())) {
+        existing.present(Some(shell.window()));
+        return;
+    }
+
+    let dialog = adw::Dialog::new();
+    dialog.set_title("Accessibility");
+    dialog.set_content_width(520);
+    dialog.set_content_height(640);
+
+    let view = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    header.set_show_end_title_buttons(true);
+    let title = gtk::Label::new(Some("Accessibility"));
+    title.add_css_class("heading");
+    header.set_title_widget(Some(&title));
+    view.add_top_bar(&header);
+
+    let page = preferences_page(shell);
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_vexpand(true);
@@ -816,21 +851,6 @@ fn present_modal(shell: &Shell) {
     foot.set_margin_end(12);
     foot.set_margin_top(8);
     foot.set_margin_bottom(12);
-
-    let reset = gtk::Button::with_label("Reset All");
-    reset.add_css_class("pill");
-    let weak = shell.downgrade();
-    reset.connect_clicked(move |_| {
-        if let Some(s) = weak.upgrade() {
-            reset_all(&s);
-        }
-    });
-    foot.append(&reset);
-
-    let sys = gtk::Button::with_label("System Accessibility…");
-    sys.add_css_class("pill");
-    sys.connect_clicked(|_| open_system_a11y());
-    foot.append(&sys);
 
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
@@ -851,14 +871,16 @@ fn present_modal(shell: &Shell) {
     dialog.present(Some(shell.window()));
 }
 
-/// Toolbar `Aa` button (right of zoom).
+/// Front-face `Aa` — sits immediately left of New Container +.
 pub fn a11y_button(shell: &Shell) -> gtk::Button {
     install_css();
     let btn = gtk::Button::with_label("Aa");
     btn.add_css_class("foot-button");
     btn.add_css_class("flat");
     btn.set_valign(gtk::Align::Center);
-    btn.set_tooltip_text(Some("Accessibility (Ctrl+Shift+A)"));
+    btn.set_tooltip_text(Some(
+        "Accessibility (Ctrl+Shift+A · Ctrl+Super+A)",
+    ));
     btn.update_property(&[gtk::accessible::Property::Label("Accessibility")]);
     let weak = shell.downgrade();
     btn.connect_clicked(move |_| {
@@ -876,7 +898,14 @@ pub fn register(shell: &Shell) {
     let loaded = load_disk();
     STATE.with(|s| *s.borrow_mut() = loaded);
     refresh_buttons();
-    register_action(shell, "accessibility", &["<Control><Shift>a"], present_modal);
+    // Ctrl+Shift+A; Ctrl+Super+A (Windows); Ctrl+Meta+A (Command on macOS /
+    // Meta on some Linux layouts).
+    register_action(
+        shell,
+        "accessibility",
+        &["<Control><Shift>a", "<Control><Super>a", "<Control><Meta>a"],
+        present_modal,
+    );
     register_command(
         shell,
         Command::new(
@@ -886,5 +915,14 @@ pub fn register(shell: &Shell) {
             present_modal,
         )
         .shortcut("Ctrl+Shift+A"),
+    );
+    register_settings_page(
+        shell,
+        SettingsPage {
+            id: "accessibility".into(),
+            title: "Accessibility".into(),
+            icon: "preferences-desktop-accessibility-symbolic".into(),
+            build: Rc::new(preferences_page),
+        },
     );
 }
