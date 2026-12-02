@@ -332,7 +332,7 @@ pub fn menu(shell: &Shell, id: &TabId) -> gio::Menu {
         tools.append_submenu(Some("Download Tab"), &export);
     }
     if crate::features::asx_safety::feature_on(shell, keys::FEATURE_NOTES) {
-        tools.append(Some("Notes"), Some(&format!("win.tab-note::{id}")));
+        tools.append(Some("Tab Note"), Some(&format!("win.tab-note::{id}")));
     }
     if crate::features::asx_safety::feature_on(shell, keys::FEATURE_STAR_SYSTEM) {
         let star_label = crate::features::asx_star_system::tab_menu_label(shell, &t.id);

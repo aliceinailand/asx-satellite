@@ -116,13 +116,18 @@ pub fn register(shell: &Shell) {
     register_action(shell, "container-note", &[], open_container_note_active);
     register_command(
         shell,
-        Command::new("tab-note-active", "Notes", "document-edit-symbolic", |s| {
-            if let Some(id) = s.active_id() {
-                open_tab_note(s, &id);
-            } else {
-                s.toast("No active tab");
-            }
-        }),
+        Command::new(
+            "tab-note-active",
+            "Tab Note",
+            "accessories-text-editor-symbolic",
+            |s| {
+                if let Some(id) = s.active_id() {
+                    open_tab_note(s, &id);
+                } else {
+                    s.toast("No active tab");
+                }
+            },
+        ),
     );
     register_command(
         shell,
@@ -327,7 +332,7 @@ impl NotesEditor {
                 } else {
                     t.title.clone()
                 };
-                self.frame.title.set_text("Notes");
+                self.frame.title.set_text("Tab Note");
                 self.frame.subtitle.set_text(&t.url_key);
                 self.frame.subtitle.set_tooltip_text(Some(&heading));
                 let existing = load_all()
@@ -435,10 +440,10 @@ fn register_tab_panel(shell: &Shell) {
         shell,
         Panel {
             id: PANEL_TAB.into(),
-            title: "Notes".into(),
-            icon: "document-edit-symbolic".into(),
+            title: "Tab Note".into(),
+            icon: "accessories-text-editor-symbolic".into(),
             build: Rc::new(|s| {
-                let (w, refresh) = NotesEditor::build(s, NoteKind::Tab, "Notes");
+                let (w, refresh) = NotesEditor::build(s, NoteKind::Tab, "Tab Note");
                 let weak = s.downgrade();
                 let r = refresh.clone();
                 w.connect_map(move |_| {

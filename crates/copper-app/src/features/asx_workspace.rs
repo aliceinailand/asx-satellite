@@ -110,8 +110,8 @@ pub fn register(shell: &Shell) {
         shell,
         Command::new(
             "notes-active",
-            "Notes",
-            "document-edit-symbolic",
+            "Tab Note",
+            "accessories-text-editor-symbolic",
             notes_active,
         ),
     );
@@ -363,7 +363,7 @@ fn refresh_complexity_label(btn: &gtk::MenuButton, value: &str) {
     btn.set_label(&label);
 }
 
-/// Compact strip under New Tab: tab tools (Group / Notes / Star / Zoom / Read).
+/// Compact strip under New Tab: tab tools (Group / Tab Note / Star / Zoom / Read).
 /// Container Note + Search live on the column foot.
 pub fn workspace_strip(shell: &Shell) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -381,10 +381,11 @@ pub fn workspace_strip(shell: &Shell) -> gtk::Box {
         "Ungroup All",
         "win.ungroup-all-active",
     ));
+    // Tab Note (per-URL) — distinct icon from foot Container Note.
     if asx_safety::feature_on(shell, keys::FEATURE_NOTES) {
         row.append(&action_icon(
-            "document-edit-symbolic",
-            "Notes",
+            "accessories-text-editor-symbolic",
+            "Tab Note",
             "win.notes-active",
         ));
     }

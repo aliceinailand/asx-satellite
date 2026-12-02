@@ -91,11 +91,17 @@ impl TopBar {
             "Ungroup All",
             "win.ungroup-all-active",
         ));
-        bar.append(&crate::features::asx_workspace::action_icon(
-            "document-edit-symbolic",
-            "Notes",
-            "win.notes-active",
-        ));
+        // Tab tools live here; Container Note stays on the column foot.
+        if crate::features::asx_safety::feature_on(
+            shell,
+            copper_core::settings::keys::FEATURE_NOTES,
+        ) {
+            bar.append(&crate::features::asx_workspace::action_icon(
+                "accessories-text-editor-symbolic",
+                "Tab Note",
+                "win.notes-active",
+            ));
+        }
         if crate::features::asx_safety::feature_on(
             shell,
             copper_core::settings::keys::FEATURE_STAR_SYSTEM,
