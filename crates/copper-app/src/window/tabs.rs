@@ -8,7 +8,9 @@ use copper_core::settings::Glyph;
 use copper_core::settings::keys;
 use gio::prelude::*;
 use gtk4 as gtk;
+use gtk4::glib;
 use gtk4::prelude::*;
+use std::cell::RefCell;
 
 /// Pin toggle icon. Adwaita has `view-pin-symbolic` only (no outline/filled
 /// pair); pinned state is styled via CSS class `asx-pin-on`.
@@ -16,9 +18,57 @@ pub fn pin_icon_name(_pinned: bool) -> &'static str {
     "view-pin-symbolic"
 }
 
-/// Always-visible pin/unpin button for a tab row / pin square / top pill.
-/// Uses `win.tab-pin::{id}` so the existing right-click path stays the
-/// secondary affordance; flush rebuilds the row after toggle.
+thread_local! {
+    static STRIP_PIN: RefCell<Vec<glib::WeakRef<gtk::Button>>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Top-strip / workspace-strip Pin for the **active** tab (Copper pin →
+/// favourites up top). Left of Star. Right-click Pin/Unpin stays secondary.
+pub fn active_pin_button(shell: &Shell) -> gtk::Button {
+    let btn = gtk::Button::from_icon_name(pin_icon_name(false));
+    btn.add_css_class("foot-button");
+    btn.add_css_class("flat");
+    btn.add_css_class("pin-btn");
+    btn.set_valign(gtk::Align::Center);
+    btn.set_action_name(Some("win.pin-tab"));
+    btn.update_property(&[gtk::accessible::Property::Label("Pin")]);
+    STRIP_PIN.with(|b| {
+        b.borrow_mut().retain(|w| w.upgrade().is_some());
+        b.borrow_mut().push(btn.downgrade());
+    });
+    refresh_active_pin(shell);
+    btn
+}
+
+/// Sync strip Pin icon / tooltip with the active tab (pinned → Unpin).
+pub fn refresh_active_pin(shell: &Shell) {
+    let state = shell.active_id().and_then(|id| {
+        shell.browser().tab(&id).map(|t| (t.is_pinned(), t.private))
+    });
+    let (pinned, private, has) = match state {
+        Some((pinned, private)) => (pinned, private, true),
+        None => (false, false, false),
+    };
+    let tip = if pinned { "Unpin" } else { "Pin" };
+    STRIP_PIN.with(|b| {
+        b.borrow_mut().retain(|w| w.upgrade().is_some());
+        for w in b.borrow().iter() {
+            let Some(btn) = w.upgrade() else { continue };
+            btn.set_icon_name(pin_icon_name(pinned));
+            btn.set_tooltip_text(Some(tip));
+            btn.update_property(&[gtk::accessible::Property::Label(tip)]);
+            btn.set_sensitive(has && !private);
+            if pinned {
+                btn.add_css_class("asx-pin-on");
+            } else {
+                btn.remove_css_class("asx-pin-on");
+            }
+        }
+    });
+}
+
+/// Unpin control on a favourites square / top-pin (tab already pinned).
 pub fn pin_toggle_button(id: &TabId, pinned: bool) -> gtk::Button {
     let btn = gtk::Button::from_icon_name(pin_icon_name(pinned));
     btn.add_css_class("flat");

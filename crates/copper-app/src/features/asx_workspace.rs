@@ -389,6 +389,8 @@ pub fn workspace_strip(shell: &Shell) -> gtk::Box {
             "win.notes-active",
         ));
     }
+    // Pin = Copper favourites strip (active tab). Left of Star.
+    row.append(&crate::window::tabs::active_pin_button(shell));
     if asx_safety::feature_on(shell, keys::FEATURE_STAR_SYSTEM) {
         row.append(&action_icon(
             "non-starred-symbolic",

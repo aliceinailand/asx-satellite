@@ -562,6 +562,7 @@ impl Column {
         self.reopen
             .set_sensitive(shell.browser().has_closed_in_space(&space));
         crate::features::asx_safety::refresh_incognito_foot(shell);
+        crate::window::tabs::refresh_active_pin(shell);
     }
 
     /// The space header and the chips.
@@ -624,6 +625,7 @@ impl Column {
         self.reopen
             .set_sensitive(shell.browser().has_closed_in_space(&space_id));
         crate::features::asx_safety::refresh_incognito_foot(shell);
+        crate::window::tabs::refresh_active_pin(shell);
     }
 
     /// Every row and pin, from scratch.
@@ -1037,10 +1039,6 @@ fn tab_row(shell: &Shell, t: &TabView) -> Row {
     badge.add_css_class("badge");
     badge.set_pixel_size(12);
     root.append(&badge);
-    // Pin toggle (always visible). Right-click Pin/Unpin stays as secondary.
-    if !t.private {
-        root.append(&tabs::pin_toggle_button(&t.id, t.pin.is_some()));
-    }
     // The cross: on a Saved row the one way to take it out of Saved (it
     // closes too; Reopen Closed Tab puts it back); on a Today row, close.
     // ⌘W, middle-click and Delete only unload a Saved row (Arc).

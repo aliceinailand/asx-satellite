@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "copper-app"
-version = "0.8.36"
+version = "0.8.37"
 dependencies = [
  "anyhow",
  "asx-fact",

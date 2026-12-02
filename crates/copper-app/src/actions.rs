@@ -280,7 +280,14 @@ pub fn register_core(shell: &Shell) {
         );
     }
     register_action(shell, "pin-tab", &["<Control><Shift>d"], |s| {
-        with_active(s, |s, id| s.toggle_pin(id))
+        with_active(s, |s, id| {
+            if s.browser().tab(id).is_some_and(|t| t.private) {
+                s.toast("Private tabs cannot be pinned");
+                return;
+            }
+            s.toggle_pin(id);
+            crate::window::tabs::refresh_active_pin(s);
+        })
     });
 
     // The field and the palette.
@@ -451,7 +458,14 @@ pub fn register_core(shell: &Shell) {
             s.close_force(id);
         }),
     );
-    register_action_with_id(shell, "tab-pin", tab(|s, id| s.toggle_pin(id)));
+    register_action_with_id(
+        shell,
+        "tab-pin",
+        tab(|s, id| {
+            s.toggle_pin(id);
+            crate::window::tabs::refresh_active_pin(s);
+        }),
+    );
     register_action_with_id(shell, "tab-reload", tab(|s, id| s.reload(id)));
     register_action_with_id(
         shell,
