@@ -492,6 +492,13 @@ fn pill(shell: &Shell, t: &TabView, compact: bool) -> Pill {
     title.set_width_chars(1);
     title.set_max_width_chars(22);
     root.append(&title);
+    let pin_btn = if !t.private {
+        let b = tabs::pin_toggle_button(&t.id, t.pin.is_some());
+        root.append(&b);
+        Some(b)
+    } else {
+        None
+    };
     let close = gtk::Button::from_icon_name("window-close-symbolic");
     close.add_css_class("close");
     close.set_valign(gtk::Align::Center);
@@ -517,6 +524,9 @@ fn pill(shell: &Shell, t: &TabView, compact: bool) -> Pill {
         root.set_size_request(MIN_TAB, 30);
         title.set_visible(false);
         close.set_visible(false);
+        if let Some(b) = &pin_btn {
+            b.set_visible(false);
+        }
         mark.set_hexpand(true);
         mark.set_halign(gtk::Align::Center);
         root.set_hexpand(false);
@@ -544,7 +554,15 @@ fn pin(shell: &Shell, t: &TabView) -> Pill {
     mark.set_halign(gtk::Align::Center);
     mark.set_valign(gtk::Align::Center);
     mark.set_hexpand(true);
-    root.append(&mark);
+    let overlay = gtk::Overlay::new();
+    overlay.set_hexpand(true);
+    overlay.set_child(Some(&mark));
+    let unpin = tabs::pin_toggle_button(&t.id, true);
+    unpin.add_css_class("pin-square-btn");
+    unpin.set_halign(gtk::Align::End);
+    unpin.set_valign(gtk::Align::Start);
+    overlay.add_overlay(&unpin);
+    root.append(&overlay);
     root.set_hexpand(false);
     root.set_tooltip_text(Some(&t.label));
     tabs::wire_activation(shell, root.upcast_ref(), &t.id);

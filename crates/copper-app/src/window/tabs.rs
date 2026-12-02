@@ -10,6 +10,35 @@ use gio::prelude::*;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 
+/// Pin toggle icon. Adwaita has `view-pin-symbolic` only (no outline/filled
+/// pair); pinned state is styled via CSS class `asx-pin-on`.
+pub fn pin_icon_name(_pinned: bool) -> &'static str {
+    "view-pin-symbolic"
+}
+
+/// Always-visible pin/unpin button for a tab row / pin square / top pill.
+/// Uses `win.tab-pin::{id}` so the existing right-click path stays the
+/// secondary affordance; flush rebuilds the row after toggle.
+pub fn pin_toggle_button(id: &TabId, pinned: bool) -> gtk::Button {
+    let btn = gtk::Button::from_icon_name(pin_icon_name(pinned));
+    btn.add_css_class("flat");
+    btn.add_css_class("pin-btn");
+    if pinned {
+        btn.add_css_class("asx-pin-on");
+    }
+    btn.set_valign(gtk::Align::Center);
+    btn.set_focusable(false);
+    let (tip, label) = if pinned {
+        ("Unpin", "Unpin")
+    } else {
+        ("Pin", "Pin")
+    };
+    btn.set_tooltip_text(Some(tip));
+    btn.update_property(&[gtk::accessible::Property::Label(label)]);
+    btn.set_action_name(Some(&format!("win.tab-pin::{id}")));
+    btn
+}
+
 /// Symbolic icon for the group-parent **Ungroup All** menu item.
 pub fn ungroup_menu_icon_name() -> &'static str {
     "list-remove-all-symbolic"

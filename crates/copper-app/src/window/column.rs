@@ -1037,6 +1037,10 @@ fn tab_row(shell: &Shell, t: &TabView) -> Row {
     badge.add_css_class("badge");
     badge.set_pixel_size(12);
     root.append(&badge);
+    // Pin toggle (always visible). Right-click Pin/Unpin stays as secondary.
+    if !t.private {
+        root.append(&tabs::pin_toggle_button(&t.id, t.pin.is_some()));
+    }
     // The cross: on a Saved row the one way to take it out of Saved (it
     // closes too; Reopen Closed Tab puts it back); on a Today row, close.
     // ⌘W, middle-click and Delete only unload a Saved row (Arc).
@@ -1088,7 +1092,7 @@ fn pin_slot() -> gtk::Box {
     slot
 }
 
-/// A favourite: a soft square with the site's mark.
+/// A favourite: a soft square with the site's mark + unpin affordance.
 fn pin_square(shell: &Shell, t: &TabView) -> Row {
     let root = tabs::focusable_button(gtk::Orientation::Horizontal, 0);
     root.add_css_class("pin");
@@ -1098,7 +1102,15 @@ fn pin_square(shell: &Shell, t: &TabView) -> Row {
     mark.set_halign(gtk::Align::Center);
     mark.set_valign(gtk::Align::Center);
     mark.set_hexpand(true);
-    root.append(&mark);
+    let overlay = gtk::Overlay::new();
+    overlay.set_hexpand(true);
+    overlay.set_child(Some(&mark));
+    let unpin = tabs::pin_toggle_button(&t.id, true);
+    unpin.add_css_class("pin-square-btn");
+    unpin.set_halign(gtk::Align::End);
+    unpin.set_valign(gtk::Align::Start);
+    overlay.add_overlay(&unpin);
+    root.append(&overlay);
     let title = gtk::Label::new(None);
     let badge = gtk::Image::new();
     tabs::wire_activation(shell, root.upcast_ref(), &t.id);

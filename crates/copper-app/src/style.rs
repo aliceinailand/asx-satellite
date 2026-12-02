@@ -67,6 +67,21 @@ window.copper { background: transparent; }
 .copper-row:hover .close, .copper-row:focus-visible .close { opacity: .75; }
 .copper-row .close:hover { opacity: 1; }
 .copper-row .badge { opacity: .6; }
+/* Pin toggle: always visible (unlike close). */
+.pin-btn {
+  min-width: 24px; min-height: 24px; padding: 4px; border-radius: 4px;
+  background: transparent; box-shadow: none; opacity: .55;
+  transition: opacity 100ms ease-out, background-color 100ms ease-out, color 100ms ease-out;
+}
+.copper-row:hover .pin-btn, .tab-pill:hover .pin-btn,
+.copper-row:focus-visible .pin-btn, .tab-pill:focus-visible .pin-btn { opacity: .85; }
+.pin-btn:hover { opacity: 1; background: alpha(@accent_bg_color, 0.12); }
+.pin-btn.asx-pin-on { opacity: 1; color: #a78bfa; }
+.pin-square-btn {
+  min-width: 18px; min-height: 18px; padding: 2px; margin: 1px;
+  opacity: .7;
+}
+.pin-square-btn:hover { opacity: 1; }
 .copper-row.crashed .title { opacity: .6; }
 .copper-row:focus-visible { outline: 2px solid alpha(@accent_color, .6); outline-offset: -2px; }
 
