@@ -588,6 +588,12 @@ fn summarize_active(shell: &Shell) {
         shell.toast("Summarize is off — enable it in Settings › Features");
         return;
     }
+    // Second click while Summary is open closes it.
+    if OURS_OPEN.get() && panels::showing(PANEL_ID) {
+        OURS_OPEN.set(false);
+        panels::close(shell);
+        return;
+    }
     let Some(id) = shell.active_id() else {
         shell.toast("No active tab");
         return;

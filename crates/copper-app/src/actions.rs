@@ -151,7 +151,7 @@ pub fn register_panel(shell: &Shell, panel: Panel) {
     register_command(
         shell,
         Command::new(&format!("panel-{id}"), &title, &icon, move |s| {
-            s.ui().stage.toggle_panel(s, &pid)
+            crate::features::panels::toggle(s, &pid)
         }),
     );
 }

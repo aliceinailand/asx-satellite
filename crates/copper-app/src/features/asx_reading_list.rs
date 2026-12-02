@@ -469,9 +469,9 @@ pub fn save_tab(shell: &Shell, id: &TabId) {
         return;
     }
 
-    // Already saved in this container → open the list only (no duplicate).
+    // Already saved in this container → toggle the list (no duplicate).
     if already_saved(&container_id, &url) {
-        panels::show(shell, PANEL_ID);
+        panels::toggle(shell, PANEL_ID);
         return;
     }
 

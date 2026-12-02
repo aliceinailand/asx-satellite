@@ -171,6 +171,11 @@ fn clear_all() {
 }
 
 pub fn open(shell: &Shell) {
+    if panels::showing(PANEL_ID) {
+        panels::close(shell);
+        refresh_count_label();
+        return;
+    }
     UNREAD.with(|u| u.set(0));
     panels::show(shell, PANEL_ID);
     refresh_count_label();

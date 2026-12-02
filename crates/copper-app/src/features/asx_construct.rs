@@ -62,7 +62,12 @@ pub fn show_artifact(
 }
 
 /// Open Construct with the active tab's sitemap (read-only). Toast if none.
+/// Second click while Construct is open closes it.
 pub fn open_sitemap(shell: &Shell) {
+    if panels::showing(PANEL_ID) {
+        panels::close(shell);
+        return;
+    }
     let Some(id) = shell.active_id() else {
         shell.toast("No active tab");
         return;

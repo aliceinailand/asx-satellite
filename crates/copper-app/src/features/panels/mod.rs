@@ -120,9 +120,14 @@ fn panel(
     );
 }
 
-/// Show or hide a panel.
+/// Show or hide a panel. Same chrome icon / shortcut again closes it.
+/// Opening goes through [`show`] so the panel redraws (map may not re-fire).
 pub fn toggle(shell: &Shell, id: &str) {
-    shell.ui().stage.toggle_panel(shell, id);
+    if showing(id) {
+        close(shell);
+        return;
+    }
+    show(shell, id);
 }
 
 /// Show a panel (and redraw it).

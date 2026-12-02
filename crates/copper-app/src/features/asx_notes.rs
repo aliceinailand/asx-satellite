@@ -150,6 +150,18 @@ pub fn prompt_container_note(shell: &Shell, space_id: &str, space_name: &str) {
         shell.toast("Notes is off in Settings → Features");
         return;
     }
+    // Same icon again closes (Construct-class side panel toggle).
+    if panels::showing(PANEL_CONTAINER) {
+        let same = TARGET_CONTAINER.with(|t| {
+            t.borrow()
+                .as_ref()
+                .is_some_and(|c| c.space_id == space_id)
+        });
+        if same {
+            panels::close(shell);
+            return;
+        }
+    }
     TARGET_CONTAINER.with(|t| {
         *t.borrow_mut() = Some(ContainerTarget {
             space_id: space_id.to_string(),
@@ -182,6 +194,18 @@ fn open_tab_note(shell: &Shell, id: &TabId) {
         return;
     }
     let key = asx_sessions::normalize_url(&url);
+    // Same Notes icon again closes when already open for this tab.
+    if panels::showing(PANEL_TAB) {
+        let same = TARGET_TAB.with(|t| {
+            t.borrow()
+                .as_ref()
+                .is_some_and(|x| x.tab_id == id.0)
+        });
+        if same {
+            panels::close(shell);
+            return;
+        }
+    }
     TARGET_TAB.with(|t| {
         *t.borrow_mut() = Some(TabTarget {
             tab_id: id.0.clone(),
