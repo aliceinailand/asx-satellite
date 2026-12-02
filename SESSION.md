@@ -1,28 +1,21 @@
 # ASX Satellite — Session State
 
 ## Current version
-0.8.22
+0.8.25
 
-## Shipped this session
-- Piper British female Cori + voice picker (0.8.20)
-- Read to Me speed default **1.25×**; WAF auto toast removed (0.8.21)
-- Alison Scorpion agent / Ollama default `qwen3:8b`; drop Claude tier UI (0.8.22)
+## Shipped this window
+- Brave.ai TTS pattern on Read to Me (selection-cancel, long-press harden, pulse) — 0.8.25
+- Prior: train Alison SYSTEM 0.8.24; native sidebar chat 0.8.23
 
 ## In progress / next
-- Multi-agent registry in `agent.json` (add other agents; Alison non-removable)
-- Paste Brave API key in Settings › Agents › Brave Search
-- Full Construct FactSheet canvas (parked)
+1. Multi-agent registry in `agent.json`
+2. Exercise Ctrl+E with Ollama (UI already verified)
 
-## Decisions made
-- Default TTS = Cori at **1.25×**
-- WAF auto toast removed (Satellite-as-default loop)
-- Default LLM = Ollama `http://127.0.0.1:11434` + `qwen3:8b`, empty key OK on loopback
-- MCP stays internal `:4123`; only external dep is LLM endpoint
-- Agent sidebar already **Alison Scorpion** (`SLOT_NAME`)
+## Decisions locked
+- Brave.ai designs; Grok wires into asx-satellite Rust
+- One repo. One build. Make a change. Keep going. Push when slice done.
+- TTS backend stays Piper → espeak (not Web SpeechSynthesis)
 
 ## Key paths
-- `crates/copper-mcp/src/intelligence.rs` — defaults + local-key readiness
-- `crates/copper-app/src/features/settings/intelligence.rs` — free-text Model
-- `crates/copper-shell-core/src/chat/` — agent state model string
-- `~/.local/share/copper/intelligence.json`
+- `crates/copper-app/src/features/asx_tts.rs`
 - Binary `~/.local/bin/asx-satellite`

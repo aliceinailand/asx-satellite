@@ -2,9 +2,13 @@
 //!
 //! Backends (first found wins): `piper` (neural, natural) → `espeak-ng` →
 //! `spd-say`. One speaker icon: left-click toggles play/pause/resume;
-//! right-click stops and clears position. Requires a page text selection
-//! (modal if none). Settings › General › voice picker + "Resume after pause".
-//! Default Piper voice: British female `en_GB-cori-medium`.
+//! right-click / long-press (500ms, exclusive+capture) stops. New page
+//! selection while speaking cancels to Idle (Brave.ai pattern). Requires a
+//! page text selection (modal if none). Settings › General › voice picker +
+//! "Resume after pause". Default Piper voice: British female `en_GB-cori-medium`.
+//!
+//! `GEN` is the Brave `chainId`: bump on stop/new speak so stale child-exit
+//! handlers cannot resurrect Idle→Playing races.
 
 use crate::actions::{Command, register_action, register_command};
 use crate::shell::{GtkShell, Shell};
@@ -26,6 +30,17 @@ const MAX_CHARS: usize = 5_000;
 /// Approx speaking rate for pause offset estimate when chunking is mid-flight
 /// at 1.0× speed. Scaled by [`Session::speed`] in [`estimate_offset`].
 const CHARS_PER_SEC: f64 = 14.0;
+
+/// Playing-state pulse (Brave: opacity loop on the single speaker icon).
+const TTS_CSS: &str = r#"
+@keyframes asx-tts-pulse {
+  0%, 100% { opacity: 1.0; }
+  50% { opacity: 0.5; }
+}
+button.asx-tts-playing {
+  animation: asx-tts-pulse 800ms ease-in-out infinite;
+}
+"#;
 
 /// Default Piper voice: female British English (Cori, medium).
 pub const DEFAULT_PIPER_VOICE: &str = "en_GB-cori-medium";
@@ -533,6 +548,23 @@ fn signal_child(child: &Child, sig: i32) -> bool {
 const SIGSTOP: i32 = 19; // POSIX SIGSTOP
 const SIGCONT: i32 = 18; // POSIX SIGCONT
 
+fn install_tts_css() {
+    thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
+    if DONE.with(|d| d.replace(true)) {
+        return;
+    }
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(TTS_CSS);
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+    );
+}
+
 fn set_state(s: TtsState) {
     STATE.with(|c| c.set(s));
     refresh_buttons();
@@ -543,18 +575,21 @@ fn current_state() -> TtsState {
 }
 
 fn refresh_buttons() {
-    let (icon, tip) = match current_state() {
+    let (icon, tip, playing) = match current_state() {
         TtsState::Idle => (
             "audio-volume-high-symbolic",
-            "Read to Me — select text, then left-click to play (right-click stops)",
+            "Read to Me — select text, then left-click to play (right-click / long-press stops)",
+            false,
         ),
         TtsState::Playing => (
             "media-playback-pause-symbolic",
-            "Reading… left-click pauses · right-click stops",
+            "Reading… left-click pauses · right-click / long-press stops",
+            true,
         ),
         TtsState::Paused => (
             "media-playback-start-symbolic",
-            "Paused — left-click resumes · right-click stops",
+            "Paused — left-click resumes · right-click / long-press stops",
+            false,
         ),
     };
     BUTTONS.with(|list| {
@@ -563,11 +598,76 @@ fn refresh_buttons() {
                 btn.set_icon_name(icon);
                 btn.set_tooltip_text(Some(tip));
                 btn.update_property(&[gtk::accessible::Property::Label(tip)]);
+                if playing {
+                    btn.add_css_class("asx-tts-playing");
+                } else {
+                    btn.remove_css_class("asx-tts-playing");
+                }
                 true
             } else {
                 false
             }
         });
+    });
+}
+
+/// While Playing/Paused: a new non-empty page selection cancels to Idle
+/// (Brave `onSelectionChange` → `cancel()`). Empty selection is ignored so
+/// clearing the highlight does not kill audio.
+fn start_selection_watch(shell: &Shell, generation: u64, spoken: String) {
+    let weak = shell.downgrade();
+    let spoken_norm = spoken.replace(|c: char| c.is_whitespace(), " ");
+    let spoken_norm = spoken_norm.split_whitespace().collect::<Vec<_>>().join(" ");
+    glib::timeout_add_local(Duration::from_millis(450), move || {
+        if current_state() == TtsState::Idle {
+            return glib::ControlFlow::Break;
+        }
+        let still = SESSION.with(|s| {
+            s.borrow()
+                .as_ref()
+                .map(|x| x.generation == generation)
+                .unwrap_or(false)
+        });
+        if !still {
+            return glib::ControlFlow::Break;
+        }
+        let Some(s) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let Some(page) = s.active_page() else {
+            return glib::ControlFlow::Continue;
+        };
+        let weak2 = weak.clone();
+        let spoken_cmp = spoken_norm.clone();
+        let watch_gen = generation;
+        glib::spawn_future_local(async move {
+            let Ok(v) = page.eval(SELECTION_JS, &World::Page).await else {
+                return;
+            };
+            let raw = v.as_str().unwrap_or("").trim().to_string();
+            if raw.is_empty() {
+                return;
+            }
+            let norm = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+            if norm == spoken_cmp {
+                return;
+            }
+            let still = SESSION.with(|sess| {
+                sess.borrow()
+                    .as_ref()
+                    .map(|x| x.generation == watch_gen)
+                    .unwrap_or(false)
+            });
+            if !still || current_state() == TtsState::Idle {
+                return;
+            }
+            // Brave: cancel + IDLE; next left-click reads the new selection.
+            stop_hard();
+            if let Some(shell) = weak2.upgrade() {
+                shell.toast("Stopped (new selection)");
+            }
+        });
+        glib::ControlFlow::Continue
     });
 }
 
@@ -845,6 +945,13 @@ fn speak_from(shell: &Shell, text: String, offset: usize) {
                             });
                             s.toast("Reading… (Piper)");
                             start_watch(generation);
+                            let spoken = SESSION.with(|sess| {
+                                sess.borrow()
+                                    .as_ref()
+                                    .map(|x| x.text.clone())
+                                    .unwrap_or_default()
+                            });
+                            start_selection_watch(&s, generation, spoken);
                             let wav_clean = wav;
                             glib::timeout_add_local_once(Duration::from_secs(180), move || {
                                 let _ = std::fs::remove_file(&wav_clean);
@@ -893,6 +1000,7 @@ fn speak_from_stream(shell: &Shell, text: String, offset: usize, backend: Backen
             return;
         }
     };
+    let spoken = text.clone();
     SESSION.with(|s| {
         *s.borrow_mut() = Some(Session {
             text,
@@ -911,6 +1019,7 @@ fn speak_from_stream(shell: &Shell, text: String, offset: usize, backend: Backen
     };
     shell.toast(&format!("Reading… ({via} · {speed:.2}×)"));
     start_watch(generation);
+    start_selection_watch(shell, generation, spoken);
 }
 
 fn estimate_offset(sess: &Session) -> usize {
@@ -970,14 +1079,15 @@ fn resume(shell: &Shell) {
     });
     if cont {
         set_state(TtsState::Playing);
-        let generation = SESSION.with(|s| {
+        let (generation, spoken) = SESSION.with(|s| {
             s.borrow()
                 .as_ref()
-                .map(|x| x.generation)
-                .unwrap_or(0)
+                .map(|x| (x.generation, x.text.clone()))
+                .unwrap_or((0, String::new()))
         });
         if generation > 0 {
             start_watch(generation);
+            start_selection_watch(shell, generation, spoken);
         }
         shell.toast("Reading…");
         return;
@@ -999,6 +1109,8 @@ fn resume(shell: &Shell) {
 }
 
 fn stop_hard() {
+    // Bump chainId so in-flight watches / piper async paths bail.
+    GEN.fetch_add(1, Ordering::Relaxed);
     SESSION.with(|s| {
         if let Some(mut sess) = s.borrow_mut().take() {
             kill_child(&mut sess.child);
@@ -1058,14 +1170,15 @@ fn begin_from_selection(shell: &Shell) {
     });
 }
 
-/// Toolbar speaker button: left = toggle, right = stop.
+/// Toolbar speaker button: left = toggle, right / long-press = stop.
 pub fn tts_button(shell: &Shell) -> gtk::Button {
+    install_tts_css();
     let btn = gtk::Button::from_icon_name("audio-volume-high-symbolic");
     btn.add_css_class("foot-button");
     btn.add_css_class("flat");
     btn.set_valign(gtk::Align::Center);
     btn.set_tooltip_text(Some(
-        "Read to Me — select text, then left-click to play (right-click stops)",
+        "Read to Me — select text, then left-click to play (right-click / long-press stops)",
     ));
     btn.update_property(&[gtk::accessible::Property::Label("Read to Me")]);
 
@@ -1090,10 +1203,20 @@ pub fn tts_button(shell: &Shell) -> gtk::Button {
     });
     btn.add_controller(secondary);
 
-    // Long-press = stop (touch / trackpad).
+    // Long-press = stop (touch). Brave: exclusive + Capture + 500ms default.
+    // Desktop right-click stays on GestureClick (immediate); long-press is
+    // for touch where button 3 never fires.
     let weak = shell.downgrade();
-    let long = gtk::GestureLongPress::new();
+    let long = gtk::GestureLongPress::builder()
+        .button(1)
+        .delay_factor(1.0)
+        .exclusive(true)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
     long.connect_pressed(move |_, _, _| {
+        if current_state() == TtsState::Idle {
+            return;
+        }
         if let Some(s) = weak.upgrade() {
             stop_reading(&s);
         }
@@ -1108,6 +1231,7 @@ pub fn tts_button(shell: &Shell) -> gtk::Button {
 }
 
 pub fn register(shell: &Shell) {
+    install_tts_css();
     // Persist default British female voice when unset.
     if shell
         .settings()
