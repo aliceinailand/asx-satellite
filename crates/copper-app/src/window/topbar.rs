@@ -116,6 +116,7 @@ impl TopBar {
             "Zoom In",
             "win.zoom-in",
         ));
+        bar.append(&crate::features::asx_a11y::a11y_button(shell));
         bar.append(&crate::features::asx_tts::tts_button(shell));
         if crate::features::asx_safety::feature_on(
             shell,

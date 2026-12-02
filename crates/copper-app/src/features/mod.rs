@@ -7,6 +7,7 @@
 //! `actions::register_lanes`) and [`page_created`] (every tab's page, before
 //! its first load — pages made later included).
 
+pub mod asx_a11y;
 pub mod asx_activity;
 pub mod asx_clear_urls;
 pub mod asx_connectivity;
@@ -85,6 +86,7 @@ pub fn register(shell: &Shell) {
     asx_activity::register(shell);
     asx_session_stats::register(shell);
     asx_tts::register(shell);
+    asx_a11y::register(shell);
     asx_links::register(shell);
     asx_construct::register(shell);
     asx_summarize::register(shell);
@@ -143,6 +145,7 @@ pub fn page_created(shell: &Shell, id: &TabId, page: &WebKitPage) {
     curtain::dress(shell, id, page);
     asx_clear_urls::dress(shell, page);
     asx_dark_reader::dress(shell, id, page);
+    asx_a11y::dress(shell, id, page);
     asx_speculative::on_page_created(shell, id, page);
     asx_session_stats::on_page_created(shell, id, page);
     asx_newtab::dress(shell, id, page);
@@ -180,6 +183,7 @@ pub fn page_created(shell: &Shell, id: &TabId, page: &WebKitPage) {
                     curtain::navigated(&shell, &tab);
                     panels::page_moved(&shell, &tab);
                     asx_dark_reader::on_navigated(&shell, &tab);
+                    asx_a11y::on_navigated(&shell, &tab);
                     // Known WAF-blocked domains: offer system browser early.
                     asx_waf::on_navigated(&shell, &tab);
                     // Ordinary navigation success must NOT force CheckConnectivity.

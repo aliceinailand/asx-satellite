@@ -1119,7 +1119,7 @@ fn stop_hard() {
     set_state(TtsState::Idle);
 }
 
-fn stop_reading(shell: &Shell) {
+pub fn stop_reading(shell: &Shell) {
     if current_state() == TtsState::Idle {
         return;
     }
@@ -1127,7 +1127,7 @@ fn stop_reading(shell: &Shell) {
     shell.toast("Stopped");
 }
 
-fn primary_click(shell: &Shell) {
+pub fn primary_click(shell: &Shell) {
     match current_state() {
         TtsState::Playing => pause(shell),
         TtsState::Paused => resume(shell),

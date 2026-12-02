@@ -1,21 +1,18 @@
 # ASX Satellite — Session State
 
 ## Current version
-0.8.25
+0.8.26
 
 ## Shipped this window
-- Brave.ai TTS pattern on Read to Me (selection-cancel, long-press harden, pulse) — 0.8.25
-- Prior: train Alison SYSTEM 0.8.24; native sidebar chat 0.8.23
+- Accessibility Aa modal (Brave Tier-1) — 0.8.26
+- Brave TTS pattern on Read to Me — 0.8.25
+- Train Alison SYSTEM — 0.8.24
 
 ## In progress / next
 1. Multi-agent registry in `agent.json`
-2. Exercise Ctrl+E with Ollama (UI already verified)
-
-## Decisions locked
-- Brave.ai designs; Grok wires into asx-satellite Rust
-- One repo. One build. Make a change. Keep going. Push when slice done.
-- TTS backend stays Piper → espeak (not Web SpeechSynthesis)
+2. Tier-2 a11y (voice commands, live captions, translation) — parked
 
 ## Key paths
-- `crates/copper-app/src/features/asx_tts.rs`
+- `crates/copper-app/src/features/asx_a11y.rs`
+- Persist: `~/.config/copper/accessibility.json`
 - Binary `~/.local/bin/asx-satellite`
