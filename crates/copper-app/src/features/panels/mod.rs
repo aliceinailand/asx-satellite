@@ -7,6 +7,7 @@ pub mod downloads;
 pub mod history;
 
 use crate::actions::{Command, Panel, register_action, register_command, register_panel};
+use crate::platform::Gtk;
 use crate::shell::GtkShell;
 use crate::shell::Shell;
 use copper_core::TabId;
@@ -123,7 +124,7 @@ fn panel(
 /// Show or hide a panel. Same chrome icon / shortcut again closes it.
 /// Opening goes through [`show`] so the panel redraws (map may not re-fire).
 pub fn toggle(shell: &Shell, id: &str) {
-    if showing(id) {
+    if shell.ui().stage.is_panel_showing(id) {
         close(shell);
         return;
     }
@@ -142,7 +143,14 @@ pub fn close(shell: &Shell) {
 }
 
 /// Whether panel `id` is on screen.
+///
+/// Uses the Stage revealer (works for Notes, Construct, Summarize, …).
+/// Falls back to the History/Bookmarks/Downloads `BUILT` map only when no
+/// live shell is available (early init / some tests).
 pub fn showing(id: &str) -> bool {
+    if let Some(shell) = copper_shell_core::shell::current::<Gtk>() {
+        return shell.ui().stage.is_panel_showing(id);
+    }
     BUILT.with(|b| {
         b.borrow()
             .get(id)
