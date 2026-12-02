@@ -35,7 +35,8 @@ pub fn prepare_from_search_pack(query: String, context_json: String) {
 /// Open Reason with a search-pack context already filled.
 pub fn open_with_search_pack(shell: &Shell, query: &str, context_json: &str) {
     prepare_from_search_pack(query.to_string(), context_json.to_string());
-    panels::show(shell, PANEL_ID);
+    let key = format!("reason:{query}");
+    let _ = panels::present_keyed(shell, PANEL_ID, &key);
 }
 
 const PANEL_ID: &str = "reason";

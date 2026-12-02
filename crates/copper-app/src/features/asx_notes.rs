@@ -155,24 +155,14 @@ pub fn prompt_container_note(shell: &Shell, space_id: &str, space_name: &str) {
         shell.toast("Notes is off in Settings → Features");
         return;
     }
-    let same = panels::showing(PANEL_CONTAINER)
-        && TARGET_CONTAINER.with(|t| {
-            t.borrow()
-                .as_ref()
-                .is_some_and(|c| c.space_id == space_id)
-        });
     TARGET_CONTAINER.with(|t| {
         *t.borrow_mut() = Some(ContainerTarget {
             space_id: space_id.to_string(),
             space_name: space_name.to_string(),
         });
     });
-    // Same Container Note icon again → close (Construct-class toggle).
-    if same {
-        panels::close(shell);
-        return;
-    }
-    panels::show(shell, PANEL_CONTAINER);
+    // Same Container Note action again → close.
+    let _ = panels::present_keyed(shell, PANEL_CONTAINER, &format!("container:{space_id}"));
 }
 
 fn open_container_note_active(shell: &Shell) {
@@ -198,25 +188,15 @@ fn open_tab_note(shell: &Shell, id: &TabId) {
         return;
     }
     let key = asx_sessions::normalize_url(&url);
-    let same = panels::showing(PANEL_TAB)
-        && TARGET_TAB.with(|t| {
-            t.borrow()
-                .as_ref()
-                .is_some_and(|x| x.tab_id == id.0)
-        });
     TARGET_TAB.with(|t| {
         *t.borrow_mut() = Some(TabTarget {
             tab_id: id.0.clone(),
-            url_key: key,
+            url_key: key.clone(),
             title,
         });
     });
-    // Same Tab Note icon again → close (Construct-class toggle).
-    if same {
-        panels::close(shell);
-        return;
-    }
-    panels::show(shell, PANEL_TAB);
+    // Same Tab Note action for this URL again → close.
+    let _ = panels::present_keyed(shell, PANEL_TAB, &format!("tab:{key}"));
 }
 
 #[derive(Clone)]

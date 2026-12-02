@@ -31,6 +31,7 @@ thread_local! {
 }
 
 /// Show a large read-only text side panel (replaces modal text dialogs).
+/// Same title+subtitle again while Viewer is open closes it.
 pub fn show(shell: &Shell, title: &str, subtitle: &str, body: &str) {
     show_with(shell, title, subtitle, body, true, true, None);
 }
@@ -44,6 +45,7 @@ pub fn show_with(
     show_copy: bool,
     action: Option<(&str, ActionFn)>,
 ) {
+    let key = format!("{title}\n{subtitle}");
     let action_label = action.as_ref().map(|(l, _)| (*l).to_string());
     ACTION.with(|a| {
         *a.borrow_mut() = action.map(|(_, f)| f);
@@ -58,7 +60,7 @@ pub fn show_with(
             action_label,
         };
     });
-    panels::show(shell, PANEL_ID);
+    let _ = panels::present_keyed(shell, PANEL_ID, &key);
 }
 
 pub fn register(shell: &Shell) {

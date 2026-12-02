@@ -568,8 +568,11 @@ fn build_panel(shell: &Shell) -> gtk::Widget {
 }
 
 fn show_text(shell: &Shell, heading: &str, body: &str) {
-    // Ensure panel is built + shown first so BODY/TITLE exist.
-    panels::show(shell, PANEL_ID);
+    // Same Summarize action again (same heading) closes.
+    if !panels::present_keyed(shell, PANEL_ID, heading) {
+        OURS_OPEN.set(false);
+        return;
+    }
     OURS_OPEN.set(true);
     TITLE.with(|t| {
         if let Some(lab) = t.borrow().as_ref() {

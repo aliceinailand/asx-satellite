@@ -37,6 +37,7 @@ thread_local! {
 }
 
 /// Show an arbitrary read-only artifact in Construct (search pack, notes, …).
+/// Same title+subtitle again while Construct is open closes it.
 pub fn show_artifact(
     shell: &Shell,
     title: &str,
@@ -45,6 +46,7 @@ pub fn show_artifact(
     open_url: Option<&str>,
     status: &str,
 ) {
+    let key = format!("{title}\n{subtitle}");
     PAYLOAD.with(|p| {
         *p.borrow_mut() = Payload {
             title: title.to_string(),
@@ -58,16 +60,12 @@ pub fn show_artifact(
             url: open_url.map(|u| u.to_string()),
         };
     });
-    panels::show(shell, PANEL_ID);
+    let _ = panels::present_keyed(shell, PANEL_ID, &key);
 }
 
 /// Open Construct with the active tab's sitemap (read-only). Toast if none.
-/// Second click while Construct is open closes it.
+/// Same View Sitemap action again closes Construct.
 pub fn open_sitemap(shell: &Shell) {
-    if panels::showing(PANEL_ID) {
-        panels::close(shell);
-        return;
-    }
     let Some(id) = shell.active_id() else {
         shell.toast("No active tab");
         return;
@@ -89,6 +87,7 @@ pub fn open_sitemap(shell: &Shell) {
         }
     }
 
+    let key = format!("sitemap\n{url}");
     PAYLOAD.with(|p| {
         *p.borrow_mut() = Payload {
             title: "Construct — Sitemap".into(),
@@ -98,7 +97,9 @@ pub fn open_sitemap(shell: &Shell) {
             url: Some(url.clone()),
         };
     });
-    panels::show(shell, PANEL_ID);
+    if !panels::present_keyed(shell, PANEL_ID, &key) {
+        return;
+    }
 
     let weak = shell.downgrade();
     let url_fetch = url.clone();

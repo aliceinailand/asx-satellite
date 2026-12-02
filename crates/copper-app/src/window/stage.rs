@@ -208,6 +208,14 @@ impl Stage {
         self.panel.reveals_child() && self.panels.visible_child_name().as_deref() == Some(id)
     }
 
+    /// Visible panel id while the revealer is open.
+    pub fn visible_panel_id(&self) -> Option<String> {
+        if !self.panel.reveals_child() {
+            return None;
+        }
+        self.panels.visible_child_name().map(|s| s.to_string())
+    }
+
     /// Show or hide a registered panel ([`crate::actions::register_panel`]).
     pub fn toggle_panel(&self, shell: &Shell, id: &str) {
         if self.is_panel_showing(id) {
