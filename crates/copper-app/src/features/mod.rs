@@ -16,6 +16,7 @@ pub mod asx_content;
 pub mod asx_crash_report;
 pub mod asx_dark_reader;
 pub mod asx_deep_thought;
+pub mod asx_file_drop;
 pub mod asx_find;
 pub mod asx_reason;
 pub mod asx_voice;
@@ -103,6 +104,7 @@ pub fn register(shell: &Shell) {
     asx_warp::register(shell);
     asx_waf::register(shell);
     asx_youtube::register(shell);
+    asx_file_drop::register(shell);
     asx_crash_report::register(shell);
     asx_text_panel::register(shell);
     crate::window::tab_rendezvous::start(shell);
@@ -148,6 +150,7 @@ pub fn page_created(shell: &Shell, id: &TabId, page: &WebKitPage) {
     asx_clear_urls::dress(shell, page);
     // After ClearURLs so dirty-URL rewrites win; sets YouTube autoplay policies.
     asx_youtube::dress(shell, page);
+    asx_file_drop::dress(shell, page);
     asx_dark_reader::dress(shell, id, page);
     asx_a11y::dress(shell, id, page);
     asx_speculative::on_page_created(shell, id, page);
