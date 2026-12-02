@@ -2,7 +2,7 @@
 
 **Product:** Alison Scorpion Satellite (`asx-satellite`)  
 **Stack:** Rust + GTK4 + libadwaita + WebKitGTK (2-process model)  
-**Face version:** 0.8.43 (2026-12-02)  
+**Face version:** 0.8.45 (2026-12-02)  
 **Repo:** `aliceinailand/asx-satellite` · binary `~/.local/bin/asx-satellite`
 
 Vocabulary: **Container** = Form/workspace (was Space). **Construct** = FactSheet-bound default container. **Satellite** = the browser face.
@@ -24,6 +24,7 @@ Vocabulary: **Container** = Form/workspace (was Space). **Construct** = FactShee
 |---|---|
 | **Crash Recovery** | Periodic `working-session.json`; toast only if live tabs don’t already cover the crash snapshot (0.8.42). |
 | Auto-save interval | How often crash snapshots write. |
+| **On restore load** | Active / Adjacent / All / First N when Startup Hibernation is on (0.8.45). |
 
 ### Tabs
 | Feature | What it does |
@@ -38,6 +39,7 @@ Vocabulary: **Container** = Form/workspace (was Space). **Construct** = FactShee
 ### Containers
 | Feature | What it does |
 |---|---|
+| **Remember Containers** | Persist tabs/containers across launches (default on). Off → empty start; Crash Recovery toast still available (0.8.45). |
 | **Saved Containers** | Per-container autosave to `sessions/{id}.json`; Open Container palette. |
 | **Find in Container** | Find text across tabs in the current container. |
 | **Local Session Stats** | Visit/dwell stats for the session. |
@@ -173,10 +175,10 @@ Vocabulary: **Container** = Form/workspace (was Space). **Construct** = FactShee
 - Summarize Leo-class polish; karaoke/stream TTS  
 - Shorts ended/loop state machine  
 - Evidence ledger / case files / pattern graph / scheduled watchers  
-- “Do not remember containers” setting (restore toast would then be the primary path)
+- Hibernation **reap** still sleep/throttle only (On restore load is wake policy, not reap)
 
 ---
 
 ## Paste tip for Brave
 
-Use this as the **current product surface** when sketching the next feature. Prefer mapping onto existing GTK/Copper mechanisms (panels, `present_keyed`, FEATURE_* toggles, `agents.json`) rather than inventing parallel stores. Face is **0.8.43**; one repo, one build, push when the slice lands.
+Use this as the **current product surface** when sketching the next feature. Prefer mapping onto existing GTK/Copper mechanisms (panels, `present_keyed`, FEATURE_* toggles, `agents.json`) rather than inventing parallel stores. Face is **0.8.45**; one repo, one build, push when the slice lands.
