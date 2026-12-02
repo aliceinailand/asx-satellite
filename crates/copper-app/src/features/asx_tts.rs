@@ -1,11 +1,13 @@
-//! Read to Me — offline TTS with selection gate + play/pause/resume/stop.
+//! Read to Me — offline TTS with play/pause/resume/stop.
 //!
 //! Backends (first found wins): `piper` (neural, natural) → `espeak-ng` →
 //! `spd-say`. One speaker icon: left-click toggles play/pause/resume;
 //! right-click / long-press (500ms, exclusive+capture) stops. New page
-//! selection while speaking cancels to Idle (Brave.ai pattern). Requires a
-//! page text selection (modal if none). Settings › General › voice picker +
-//! "Resume after pause". Default Piper voice: British female `en_GB-cori-medium`.
+//! selection while speaking cancels to Idle (Brave.ai pattern). No selection
+//! → speak visible page text; selection present → speak selection only
+//! (Edge / Chrome / macOS pattern). Soft cap [`MAX_CHARS`]. Settings ›
+//! General › voice picker + "Resume after pause". Default Piper voice:
+//! British female `en_GB-cori-medium`.
 //!
 //! `GEN` is the Brave `chainId`: bump on stop/new speak so stale child-exit
 //! handlers cannot resurrect Idle→Playing races.
@@ -162,6 +164,18 @@ const SELECTION_JS: &str = r#"(function(){
   var sel = window.getSelection();
   var t = sel ? (sel.toString() || '') : '';
   return t.replace(/\s+/g, ' ').trim();
+})()"#;
+
+/// Visible page text when nothing is selected (title + body.innerText).
+const PAGE_TEXT_JS: &str = r#"(function(){
+  try {
+    var title = document.title || '';
+    var body = document.body ? (document.body.innerText || '') : '';
+    var t = (title + '\n' + body).replace(/\s+/g, ' ').trim();
+    return t;
+  } catch (e) {
+    return '';
+  }
 })()"#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -578,7 +592,7 @@ fn refresh_buttons() {
     let (icon, tip, playing) = match current_state() {
         TtsState::Idle => (
             "audio-volume-high-symbolic",
-            "Read to Me — select text, then left-click to play (right-click / long-press stops)",
+            "Read to Me — left-click plays the page (or selection); right-click / long-press stops",
             false,
         ),
         TtsState::Playing => (
@@ -708,7 +722,7 @@ fn offer_install(shell: &Shell) {
             let Some(s) = weak.upgrade() else { return };
             match result {
                 Ok(Ok(status)) if status.success() && pick_backend().is_some() => {
-                    s.toast("espeak-ng installed. Select text, then click Read to Me.");
+                    s.toast("espeak-ng installed. Click Read to Me to hear the page.");
                 }
                 Ok(Ok(_)) => s.toast("Install did not finish. Check network / apt, then retry."),
                 Ok(Err(e)) => s.toast(&format!("Install failed: {e}")),
@@ -716,19 +730,6 @@ fn offer_install(shell: &Shell) {
             }
         });
     });
-    d.present(Some(shell.window()));
-}
-
-fn ask_select_text(shell: &Shell) {
-    let d = adw::AlertDialog::new(
-        Some("Select text to read"),
-        Some(
-            "Highlight the passage you want spoken on the page, then click Read to Me again. This keeps the whole page from being read aloud.",
-        ),
-    );
-    d.add_responses(&[("ok", "OK")]);
-    d.set_default_response(Some("ok"));
-    d.set_close_response("ok");
     d.present(Some(shell.window()));
 }
 
@@ -1101,7 +1102,7 @@ fn resume(shell: &Shell) {
     });
     if text.is_empty() {
         set_state(TtsState::Idle);
-        shell.toast("Nothing to resume — select text and play again");
+        shell.toast("Nothing to resume — click Read to Me again");
         return;
     }
     let start = if resume_preferred(shell) { offset } else { 0 };
@@ -1131,11 +1132,12 @@ pub fn primary_click(shell: &Shell) {
     match current_state() {
         TtsState::Playing => pause(shell),
         TtsState::Paused => resume(shell),
-        TtsState::Idle => begin_from_selection(shell),
+        TtsState::Idle => begin_read(shell),
     }
 }
 
-fn begin_from_selection(shell: &Shell) {
+/// Selection overrides; otherwise speak visible page text. No modal.
+fn begin_read(shell: &Shell) {
     let Some(page) = shell.active_page() else {
         shell.toast("No active tab");
         return;
@@ -1146,7 +1148,7 @@ fn begin_from_selection(shell: &Shell) {
     }
     let weak = shell.downgrade();
     glib::spawn_future_local(async move {
-        let text = match page.eval(SELECTION_JS, &World::Page).await {
+        let selection = match page.eval(SELECTION_JS, &World::Page).await {
             Ok(v) => v.as_str().unwrap_or("").to_string(),
             Err(e) => {
                 if let Some(s) = weak.upgrade() {
@@ -1155,18 +1157,32 @@ fn begin_from_selection(shell: &Shell) {
                 return;
             }
         };
+        let trimmed_sel = selection.trim().to_string();
+        let (source, text) = if trimmed_sel.chars().count() >= 8 {
+            ("Selection", trimmed_sel)
+        } else {
+            let page_text = match page.eval(PAGE_TEXT_JS, &World::Page).await {
+                Ok(v) => v.as_str().unwrap_or("").to_string(),
+                Err(e) => {
+                    if let Some(s) = weak.upgrade() {
+                        s.toast(&format!("Read failed: {e}"));
+                    }
+                    return;
+                }
+            };
+            ("Page", page_text.trim().to_string())
+        };
         let Some(s) = weak.upgrade() else { return };
-        let trimmed = text.trim().to_string();
-        if trimmed.chars().count() < 8 {
-            ask_select_text(&s);
+        if text.chars().count() < 8 {
+            s.toast("No text on this page to read");
             return;
         }
-        if trimmed.chars().count() > MAX_CHARS {
+        if text.chars().count() > MAX_CHARS {
             s.toast(&format!(
-                "Selection truncated to {MAX_CHARS} characters for audio"
+                "{source} truncated to {MAX_CHARS} characters for audio"
             ));
         }
-        speak_from(&s, trimmed, 0);
+        speak_from(&s, text, 0);
     });
 }
 
@@ -1178,7 +1194,7 @@ pub fn tts_button(shell: &Shell) -> gtk::Button {
     btn.add_css_class("flat");
     btn.set_valign(gtk::Align::Center);
     btn.set_tooltip_text(Some(
-        "Read to Me — select text, then left-click to play (right-click / long-press stops)",
+        "Read to Me — left-click plays the page (or selection); right-click / long-press stops",
     ));
     btn.update_property(&[gtk::accessible::Property::Label("Read to Me")]);
 

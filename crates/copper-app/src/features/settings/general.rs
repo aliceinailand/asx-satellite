@@ -129,7 +129,7 @@ pub fn page(shell: &Shell) -> adw::PreferencesPage {
     here.add(&switch(
         shell,
         "Resume after pause",
-        "Read to Me: after pause, continue from where you stopped. Off always restarts from the start of the selection. Left-click toggles play/pause; right-click stops.",
+        "Read to Me: after pause, continue from where you stopped. Off always restarts from the start. Left-click toggles play/pause; right-click stops. No selection → whole page; selection → that text only.",
         tts_resume,
         |s, on| {
             s.update_settings(|st| st.set(keys::TTS_RESUME_AFTER_PAUSE, on));
