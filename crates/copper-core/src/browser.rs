@@ -291,9 +291,13 @@ impl Default for Browser {
 }
 
 impl Browser {
-    /// One space, "Home", no tabs.
+    /// One space, "Construct", no tabs.
+    ///
+    /// Construct is the ASX workspace surface (FactSheet-bound artifacts /
+    /// Matrix Construct), not a generic "Home" folder. Existing sessions keep
+    /// whatever name they already saved.
     pub fn new() -> Self {
-        let home = Space::new("Home");
+        let home = Space::new("Construct");
         let current = home.id.clone();
         Browser {
             spaces: vec![SpaceRow {

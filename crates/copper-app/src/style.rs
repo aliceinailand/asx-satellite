@@ -427,7 +427,7 @@ mod tests {
     #[test]
     fn tint_css_has_every_surface_for_both_looks() {
         for dark in [false, true] {
-            let col = Tint::of(&Space::new("Home"), dark);
+            let col = Tint::of(&Space::new("Construct"), dark);
             let css = tint_css(
                 &col,
                 &crate::private::tint(dark),
