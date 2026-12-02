@@ -371,7 +371,7 @@ fn live_covers_pending(shell: &Shell, data: &WorkingSession) -> bool {
 
 fn restore(shell: &Shell, data: &WorkingSession) {
     use copper_core::OpenOptions;
-    let sleep_bg = features::feature_on(shell, keys::FEATURE_HIBERNATION);
+    let restore_mode = crate::features::asx_restore_load::mode(shell);
     for c in &data.containers {
         // Prefer matching an existing container by name; else open into current.
         let space_id = shell
@@ -388,6 +388,7 @@ fn restore(shell: &Shell, data: &WorkingSession) {
             continue;
         }
         shell.with_browser(|b| {
+            let active_i = 0usize;
             for (i, tab) in tabs.iter().enumerate() {
                 let id = b.open_tab(
                     &tab.url,
@@ -405,7 +406,7 @@ fn restore(shell: &Shell, data: &WorkingSession) {
                 if tab.pinned {
                     let _ = b.pin(&id, None);
                 }
-                if sleep_bg && i > 0 {
+                if crate::features::asx_restore_load::should_hibernate(restore_mode, i, active_i) {
                     let _ = b.set_sleeping(&id, true);
                 }
             }

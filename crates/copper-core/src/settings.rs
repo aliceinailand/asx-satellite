@@ -112,6 +112,15 @@ pub mod keys {
     pub const FEATURE_INCOGNITO: &str = "features.incognito";
     pub const FEATURE_PAGE_TOOLS: &str = "features.page_tools";
     pub const FEATURE_HIBERNATION: &str = "features.hibernation";
+    /// Persist containers/tabs across launches (`session.json` + silent
+    /// container autosave). Default true. When false, quit leaves an empty
+    /// session; Crash Recovery can still offer a restore toast.
+    pub const FEATURE_REMEMBER_CONTAINERS: &str = "features.remember_containers";
+    /// On restore load policy when Startup Hibernation is on:
+    /// `active` | `adjacent` | `all` | `first_n`. Default `active`.
+    pub const RESTORE_LOAD: &str = "session.restore_load";
+    /// How many tabs to wake when [`RESTORE_LOAD`] is `first_n`. Default 3.
+    pub const RESTORE_LOAD_N: &str = "session.restore_load_n";
     /// Strip tracking query params (utm_, fbclid, gclid, …) on navigate.
     pub const FEATURE_CLEAR_URLS: &str = "features.clear_urls";
     /// Screenshot (Full Page / Visible × PNG / JPG / PDF). Legacy key kept.

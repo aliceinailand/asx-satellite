@@ -20,6 +20,7 @@ pub mod asx_deep_thought;
 pub mod asx_file_drop;
 pub mod asx_find;
 pub mod asx_reason;
+pub mod asx_restore_load;
 pub mod asx_voice;
 pub mod asx_newtab;
 pub mod asx_notes;
