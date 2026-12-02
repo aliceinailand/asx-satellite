@@ -50,6 +50,9 @@ pub fn page(shell: &Shell) -> adw::PreferencesPage {
         return page;
     };
 
+    // — LLM model registry (agents.json) —
+    page.add(&crate::features::asx_agent_registry::preferences_group(shell));
+
     // — the server —
     let server = adw::PreferencesGroup::new();
     server.set_title("MCP server");

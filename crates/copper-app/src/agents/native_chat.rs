@@ -72,11 +72,19 @@ pub fn call(call: AgentCall) -> Result<Value, BridgeError> {
             chat.set_model(&id).map_err(BridgeError::bad_request)?;
             Ok(chat.state())
         }
-        AgentCall::Send(text) => match chat.send(&text) {
-            Ok(()) => Ok(chat.state()),
-            Err(SendError::Empty) => Err(BridgeError::bad_request("empty message")),
-            Err(SendError::Busy) => Err(BridgeError::unavailable("Alison Scorpion is busy")),
-        },
+        AgentCall::Send(text) => {
+            // Refresh intelligence.json from agents.json (fallback if default down).
+            if let Some(a) = super::agents()
+                && let Some(s) = a.shell()
+            {
+                crate::features::asx_agent_registry::sync_to_intelligence(&s);
+            }
+            match chat.send(&text) {
+                Ok(()) => Ok(chat.state()),
+                Err(SendError::Empty) => Err(BridgeError::bad_request("empty message")),
+                Err(SendError::Busy) => Err(BridgeError::unavailable("Alison Scorpion is busy")),
+            }
+        }
         AgentCall::Stop => {
             chat.stop();
             Ok(chat.state())
@@ -210,7 +218,7 @@ fn wire_ui(
         let status_txt = st.get("status").and_then(Value::as_str).unwrap_or("");
         if !chat.available() {
             status.set_text(
-                "Set a gateway in Settings › Intelligence (Ollama needs no API key).",
+                "Add an enabled model in Settings › Agents (Ollama needs no API key).",
             );
         } else if busy && !status_txt.is_empty() {
             status.set_text(status_txt);

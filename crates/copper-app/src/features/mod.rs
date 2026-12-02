@@ -8,6 +8,7 @@
 //! its first load — pages made later included).
 
 pub mod asx_a11y;
+pub mod asx_agent_registry;
 pub mod asx_activity;
 pub mod asx_clear_urls;
 pub mod asx_connectivity;
@@ -76,6 +77,7 @@ pub fn register(shell: &Shell) {
     settings::register(shell);
     updates::register(shell);
     asx_workspace::register(shell);
+    asx_agent_registry::register(shell);
     asx_safety::register(shell);
     asx_sessions::register(shell);
     asx_content::register(shell);
